@@ -1,17 +1,26 @@
-"""Vérification des jetons Firebase et création de jetons personnalisés.
+"""Vérification des jetons Firebase et création de sessions multi-projets.
 
-À porter depuis api/_lib/firebase.js et api/_lib/serviceAccount.js.
+Portage de api/_lib/firebase.js et api/_lib/serviceAccount.js.
 """
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
+from app.core.service_account import create_custom_token, get_service_account
 
-async def verify_id_token(id_token: str | None) -> dict[str, str] | None:
+
+@dataclass
+class AuthUser:
+    uid: str
+    email: str | None = None
+
+
+async def verify_id_token(id_token: str | None) -> AuthUser | None:
     if not id_token:
         return None
     api_key = os.environ.get("FIREBASE_API_KEY") or os.environ.get("VITE_FIREBASE_API_KEY")
@@ -25,16 +34,65 @@ async def verify_id_token(id_token: str | None) -> dict[str, str] | None:
             )
         if response.status_code != 200:
             return None
-        data = response.json()
-        users = data.get("users") or []
+        users = response.json().get("users") or []
         if not users:
             return None
         user = users[0]
-        return {"uid": user["localId"], "email": user.get("email")}
+        return AuthUser(uid=user["localId"], email=user.get("email"))
     except Exception:
         return None
 
 
-# TODO(phase-2): créer un jeton personnalisé signé RS256 pour les projets secondaires.
-def create_custom_token(which: str, uid: str, claims: dict[str, Any] | None = None) -> str | None:
-    raise NotImplementedError("create_custom_token à porter depuis api/_lib/serviceAccount.js")
+async def is_certified(uid: str) -> bool | None:
+    """Lit publicProfiles/{uid}.verified dans le projet communauté (ou principal)."""
+    try:
+        from app.core.firestore_rest import get_firestore
+
+        db = await get_firestore("community")
+        profile = await db.get_document(f"publicProfiles/{uid}")
+        if profile is None:
+            return False
+        return profile.get("verified") is True
+    except Exception:
+        return None
+
+
+async def _user_profile(uid: str) -> dict[str, Any] | None:
+    from app.core.firestore_rest import get_firestore
+
+    db = await get_firestore("core")
+    return await db.get_document(f"users/{uid}")
+
+
+async def create_session_tokens(uid: str, claims: dict[str, Any]) -> dict[str, Any]:
+    """Crée les jetons personnalisés pour les projets communauté et live."""
+    community_token = await create_custom_token("community", uid, claims)
+    live_token = await create_custom_token("live", uid, claims)
+    sa_community = await get_service_account("community")
+    sa_live = await get_service_account("live")
+    return {
+        "community": community_token,
+        "live": live_token,
+        "claims": claims,
+        "projects": {
+            "community": sa_community is not None,
+            "live": sa_live is not None,
+        },
+    }
+
+
+async def build_claims(uid: str) -> dict[str, Any]:
+    profile = await _user_profile(uid)
+    role = (profile or {}).get("role") or "client"
+    is_team = role in ("vendeur", "admin")
+    claims: dict[str, Any] = {
+        "role": role,
+        "status": (profile or {}).get("status") or "active",
+        "whitelisted": is_team or (profile or {}).get("whitelisted") is True,
+    }
+    if is_team and (profile or {}).get("isOwner") is True:
+        claims["owner"] = True
+    modules = (profile or {}).get("modules")
+    if is_team and isinstance(modules, list):
+        claims["modules"] = [m for m in modules if isinstance(m, str)][:40]
+    return claims

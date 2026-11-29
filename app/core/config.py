@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 
 from pydantic import Field
@@ -64,6 +65,12 @@ class Settings(BaseSettings):
                 raise RuntimeError("FIREBASE_SERVICE_ACCOUNT manquant côté serveur")
             if not self.firebase_project_id:
                 raise RuntimeError("FIREBASE_PROJECT_ID manquant côté serveur")
+            if not (self.firebase_api_key or os.environ.get("VITE_FIREBASE_API_KEY")):
+                raise RuntimeError("FIREBASE_API_KEY manquant côté serveur")
+            if (self.firebase_community_service_account or self.firebase_community_service_account_path) and not self.firebase_community_project_id:
+                raise RuntimeError("FIREBASE_COMMUNITY_PROJECT_ID manquant côté serveur")
+            if (self.firebase_live_service_account or self.firebase_live_service_account_path) and not self.firebase_live_project_id:
+                raise RuntimeError("FIREBASE_LIVE_PROJECT_ID manquant côté serveur")
 
 
 @lru_cache
