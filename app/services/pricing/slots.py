@@ -8,7 +8,6 @@ DEFAULT_SLOTS = ["08:00-12:00", "12:00-14:00", "14:00-16:00", "16:00-18:00", "18
 DEFAULT_LEAD_MINUTES = 60
 DEFAULT_SLOT_DAYS = 3
 DEFAULT_MIN_DAYS_AHEAD = 2
-SLOT_FORMAT = None
 
 
 def _slot_format_ok(slot_id: str) -> bool:
@@ -22,8 +21,8 @@ def iso_date(d: datetime | date) -> str:
 
 
 def _hh_to_label(hhmm: str) -> str:
-    h, m = hhmm.split(":")
-    h = int(h)
+    h_str, m = hhmm.split(":")
+    h = int(h_str)
     if m == "00":
         return f"{h}h"
     return f"{h}h{m}"

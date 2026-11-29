@@ -36,7 +36,7 @@ def parse_weight_kg(label: str | None) -> float | None:
 def line_weight_kg(line: dict[str, Any]) -> float:
     qty = line.get("qty")
     try:
-        qty = float(qty)
+        qty = float(qty)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return 0.0
     if qty <= 0:
@@ -54,7 +54,7 @@ def cart_weight_kg(lines) -> float:
 def resolve_tiers(settings) -> list[dict[str, Any]]:
     raw = (settings or {}).get("deliveryTiers")
     if not isinstance(raw, list) or not raw:
-        return [dict(t) for t in DEFAULT_DELIVERY_TIERS]
+        return [dict(t) for t in DEFAULT_DELIVERY_TIERS]  # type: ignore[call-overload]
     tiers = []
     for t in raw:
         if not isinstance(t, dict):
@@ -63,22 +63,22 @@ def resolve_tiers(settings) -> list[dict[str, Any]]:
         max_kg = t.get("maxKg")
         if max_kg is not None:
             try:
-                max_kg = float(max_kg)
+                max_kg = float(max_kg)  # type: ignore[arg-type]
             except (TypeError, ValueError):
                 continue
             if not (max_kg > 0):
                 continue
         fee = t.get("fee")
         try:
-            fee = float(fee)
+            fee = float(fee)  # type: ignore[arg-type]
         except (TypeError, ValueError):
             continue
         if fee < 0:
             continue
-        tiers.append({"label": label, "maxKg": max_kg, "fee": fee})
+        tiers.append({"label": label, "maxKg": max_kg, "fee": fee})  # type: ignore[call-overload]
     tiers.sort(key=lambda t: (t["maxKg"] if t["maxKg"] is not None else float("inf")))
     if not tiers or tiers[-1].get("maxKg") is not None:
-        return [dict(t) for t in DEFAULT_DELIVERY_TIERS]
+        return [dict(t) for t in DEFAULT_DELIVERY_TIERS]  # type: ignore[call-overload]
     return tiers
 
 

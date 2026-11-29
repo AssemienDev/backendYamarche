@@ -57,7 +57,7 @@ def delivery_zone_of(position):
     if not (lat == lat and lng == lng):  # NaN check
         return None
     for zone in DELIVERY_ZONES:
-        if _in_polygon(lat, lng, zone["polygon"]):
+        if _in_polygon(lat, lng, zone["polygon"]):  # type: ignore[arg-type]
             return zone
     return None
 

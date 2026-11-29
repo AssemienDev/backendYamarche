@@ -29,8 +29,9 @@ def product_restore_patch(data: dict[str, Any], restores: dict[str, int]) -> dic
     if isinstance(sizes, list) and sizes:
         new_sizes = []
         for size in sizes:
-            n = restores.get(size.get("id")) if isinstance(size, dict) else None
-            if n and isinstance(size, dict) and _has(size.get("stock")):
+            size_id = size.get("id") if isinstance(size, dict) else None
+            n = restores.get(size_id) if isinstance(size_id, str) else None
+            if n and isinstance(size, dict) and _has(size.get("stock")):  # type: ignore[arg-type]
                 new_sizes.append({**size, "stock": int(size["stock"]) + n})
             else:
                 new_sizes.append(size)
