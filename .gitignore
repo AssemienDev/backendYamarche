@@ -1,0 +1,21 @@
+# Environnements Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+
+# Variables d'environnement
+.env
+
+# Données locales / SQLite (non utilisé ici, Firestore)
+*.db
+*.sqlite
+*.sqlite3
+
+# Outils
+.idea/
+.vscode/
