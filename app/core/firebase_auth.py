@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 
-from app.core.service_account import create_custom_token, get_service_account
+from app.core.service_account import create_custom_token
 
 
 @dataclass
@@ -66,17 +66,17 @@ async def _user_profile(uid: str) -> dict[str, Any] | None:
 
 async def create_session_tokens(uid: str, claims: dict[str, Any]) -> dict[str, Any]:
     """Crée les jetons personnalisés pour les projets communauté et live."""
+    from app.core.service_account import get_credentials
+
     community_token = await create_custom_token("community", uid, claims)
     live_token = await create_custom_token("live", uid, claims)
-    sa_community = await get_service_account("community")
-    sa_live = await get_service_account("live")
     return {
         "community": community_token,
         "live": live_token,
         "claims": claims,
         "projects": {
-            "community": sa_community is not None,
-            "live": sa_live is not None,
+            "community": get_credentials("community") is not None,
+            "live": get_credentials("live") is not None,
         },
     }
 

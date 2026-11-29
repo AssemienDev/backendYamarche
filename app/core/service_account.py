@@ -175,6 +175,8 @@ async def get_service_account(which: str = "core") -> ServiceAccount | None:
 
 
 async def create_custom_token(which: str, uid: str, claims: dict[str, Any] | None = None) -> str | None:
+    if get_credentials(which) is None:
+        return None
     sa = await get_service_account(which)
     if not sa:
         return None
