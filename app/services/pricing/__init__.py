@@ -1,0 +1,1 @@
+"""Logique de prix et de planning partagée avec le frontend (portage Python)."""
