@@ -10,6 +10,7 @@ from app.api.v1.endpoints import (
     payments,
     push,
     share,
+    waitlist,
 )
 
 api_router = APIRouter()
@@ -25,3 +26,4 @@ api_router.include_router(cloudinary.router)
 api_router.include_router(share.router)
 api_router.include_router(cart_reminder.router)
 api_router.include_router(push.router)
+api_router.include_router(waitlist.router)
