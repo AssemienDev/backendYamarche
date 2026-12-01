@@ -7,7 +7,13 @@ from dotenv import load_dotenv
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-load_dotenv()
+try:
+    load_dotenv()
+except UnicodeDecodeError as e:
+    raise RuntimeError(
+        "Le fichier .env n'est pas en UTF-8. Réenregistrez-le en UTF-8 sans BOM "
+        "(et évitez les accents dans les commentaires)."
+    ) from e
 
 
 class Settings(BaseSettings):
