@@ -26,6 +26,11 @@ def rsa_env():
     os.environ["FIREBASE_SERVICE_ACCOUNT"] = json.dumps(sa)
     os.environ["FIREBASE_PROJECT_ID"] = "test-project"
     os.environ["FIREBASE_API_KEY"] = "test-api-key"
+    # Isolate from real .env community/live creds
+    for k in ("FIREBASE_COMMUNITY_SERVICE_ACCOUNT", "FIREBASE_COMMUNITY_SERVICE_ACCOUNT_PATH",
+              "FIREBASE_COMMUNITY_PROJECT_ID", "FIREBASE_LIVE_SERVICE_ACCOUNT",
+              "FIREBASE_LIVE_SERVICE_ACCOUNT_PATH", "FIREBASE_LIVE_PROJECT_ID"):
+        os.environ.pop(k, None)
     yield
     for k in ("FIREBASE_SERVICE_ACCOUNT", "FIREBASE_PROJECT_ID", "FIREBASE_API_KEY"):
         os.environ.pop(k, None)

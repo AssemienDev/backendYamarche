@@ -25,6 +25,9 @@ async def verify_id_token(id_token: str | None) -> AuthUser | None:
         return None
     api_key = os.environ.get("FIREBASE_API_KEY") or os.environ.get("VITE_FIREBASE_API_KEY")
     if not api_key:
+        import logging
+
+        logging.getLogger("yamarche.firebase").warning("FIREBASE_API_KEY manquant : /api/firebase-token renverra 401")
         return None
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -33,6 +36,11 @@ async def verify_id_token(id_token: str | None) -> AuthUser | None:
                 json={"idToken": id_token},
             )
         if response.status_code != 200:
+            import logging
+
+            logging.getLogger("yamarche.firebase").warning(
+                "Identity Toolkit lookup échoué : HTTP %s", response.status_code
+            )
             return None
         users = response.json().get("users") or []
         if not users:
