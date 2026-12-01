@@ -254,7 +254,11 @@ class FirestoreClient:
 
             tx = Transaction(self, transaction_id)
             try:
-                result = await work(tx)
+                result = work(tx)
+                import inspect
+
+                if inspect.isawaitable(result):
+                    result = await result
             except Exception:
                 await self._rollback(transaction_id)
                 raise

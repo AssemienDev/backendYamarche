@@ -150,6 +150,22 @@ async def test_transaction_aborted_retry(respx_mock):
 
 
 @pytest.mark.asyncio
+async def test_transaction_sync_lambda(respx_mock):
+    respx_mock.post("https://firestore.googleapis.com/v1/projects/p/databases/(default)/documents:beginTransaction").mock(
+        return_value=httpx.Response(200, json={"transaction": "tx1"})
+    )
+    respx_mock.get("https://firestore.googleapis.com/v1/projects/p/databases/(default)/documents/items/1").mock(
+        return_value=httpx.Response(200, json={"name": "projects/p/databases/(default)/documents/items/1", "fields": {"v": {"integerValue": "5"}}})
+    )
+    respx_mock.post("https://firestore.googleapis.com/v1/projects/p/databases/(default)/documents:commit").mock(
+        return_value=httpx.Response(200, json={})
+    )
+    client = FirestoreClient(project_id="p", access_token_provider=_fake_token)
+    result = await client.run_transaction(lambda tx: tx.update("items/1", {"v": 6}))
+    assert result is None
+
+
+@pytest.mark.asyncio
 async def test_touch_timestamp(respx_mock):
     respx_mock.patch("https://firestore.googleapis.com/v1/projects/p/databases/(default)/documents/foo/bar?updateMask.fieldPaths=updatedAt&currentDocument.exists=true").mock(
         return_value=httpx.Response(200, json={})
