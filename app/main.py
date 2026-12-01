@@ -1,3 +1,4 @@
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -13,6 +14,15 @@ settings = get_settings()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     settings.validate_runtime()
+    import logging
+
+    logger = logging.getLogger("yamarche.startup")
+    if not (settings.firebase_api_key or os.environ.get("VITE_FIREBASE_API_KEY")):
+        logger.warning("FIREBASE_API_KEY manquant : /api/firebase-token renverra 401")
+    from app.core.jeko import jeko_config
+
+    if not jeko_config().ready:
+        logger.warning("Configuration Jèko incomplète : /api/jeko renverra 503 JEKO_CONFIG")
     yield
 
 

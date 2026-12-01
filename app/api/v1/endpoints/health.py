@@ -5,6 +5,7 @@ import os
 from fastapi import APIRouter
 
 from app.core.config import get_settings
+from app.core.jeko import jeko_config
 from app.core.service_account import get_service_account
 
 router = APIRouter()
@@ -21,6 +22,7 @@ async def ready() -> dict:
     core = await get_service_account("core")
     community = await get_service_account("community")
     live = await get_service_account("live")
+    cfg = jeko_config()
     return {
         "ok": core is not None,
         "firebase": {
@@ -29,5 +31,9 @@ async def ready() -> dict:
             "live": live is not None,
             "apiKey": bool(settings.firebase_api_key or os.environ.get("VITE_FIREBASE_API_KEY")),
             "coreProject": bool(settings.firebase_project_id),
+        },
+        "jeko": {
+            "ready": cfg.ready,
+            "storeId": bool(cfg.store_id),
         },
     }
