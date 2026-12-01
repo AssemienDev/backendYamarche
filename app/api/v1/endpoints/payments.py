@@ -130,6 +130,10 @@ async def _handle_pay(sa, uid: str, body: dict[str, Any]) -> dict[str, Any]:
     attempt = int(order.get("jekoAttempts") or 0) + 1
     await db.run_transaction(lambda tx: tx.update(f"orders/{order_id}", {"jekoAttempts": attempt}))
 
+    # Moyen « online » : lien de paiement à usage unique, le client choisit son opérateur sur la page Jèko.
+    if _is_link_method(method.get("id")):
+        return await _pay_by_link(sa, uid, order_id, order, method.get("id"))
+
     # Étape 2 : réutiliser une tentative récente
     if order.get("jekoPaymentRequestId"):
         try:
@@ -145,7 +149,7 @@ async def _handle_pay(sa, uid: str, body: dict[str, Any]) -> dict[str, Any]:
             if prev.get("status") == "pending" and fresh and order.get("jekoMethod") == method.get("id") and order.get("jekoRedirectUrl"):
                 return {"paid": False, "redirectUrl": order["jekoRedirectUrl"]}
 
-    # Étape 3 : nouvelle demande
+    # Étape 3 : nouvelle demande de paiement chez Jèko.
     base = f"{jeko_config().app_url}/paiement/retour?order={order_id}"
     created = await create_payment_request(
         order_id=order_id,
@@ -164,9 +168,6 @@ async def _handle_pay(sa, uid: str, body: dict[str, Any]) -> dict[str, Any]:
         "jekoStatus": "pending",
         "jekoStartedAtMs": int(datetime.now().timestamp() * 1000),
     }))
-    # online method → link
-    if _is_link_method(method.get("id")):
-        return await _pay_by_link(sa, uid, order_id, order, method.get("id"))
     return {"paid": False, "redirectUrl": created["redirectUrl"]}
 
 
