@@ -22,7 +22,7 @@ from app.services.delivery_codes import (
     qr_payload,
     safe_equal,
 )
-from app.services.order_push import NOTIFIABLE_STATUSES, push_order_status, push_order_status_safe
+from app.services.order_push import NOTIFIABLE_STATUSES, push_order_status, push_order_status_safe, short_id
 
 router = APIRouter()
 _limiter = RateLimiter()
@@ -88,10 +88,95 @@ async def delivery(request: Request, user: AuthUser = Depends(current_user)) -> 
             raise AppError(403, "Action réservée à l'équipe.", "FORBIDDEN")
         db = await get_firestore("core")
         assigned = await db.get_document(f"orders/{order_id}")
-        if not assigned or assigned.get("courierId") != who["courierId"]:
+        if not assigned or assigned.get("courierId") != (who.get("courierId") if who else None):  # type: ignore[union-attr]
             raise AppError(403, "Cette commande ne vous est pas assignée.", "NOT_YOURS")
 
     db = await get_firestore("core")
+
+    # assign courier
+    if action == "assign":
+        courier_id = body.get("courierId")
+        if not isinstance(courier_id, str) or not ORDER_ID_RE.fullmatch(courier_id):
+            raise AppError(400, "Livreur invalide.", "INVALID")
+        courier = await db.get_document(f"couriers/{courier_id}")
+        if not courier:
+            raise AppError(404, "Livreur introuvable.", "NOT_FOUND")
+        order = await db.get_document(f"orders/{order_id}")
+        if not order:
+            raise AppError(404, "Commande introuvable.", "NOT_FOUND")
+        if order.get("status") not in ("ready", "delivering"):
+            raise AppError(409, "La commande doit être préparée avant d'être confiée à un livreur.", "BAD_STATE")
+        if order.get("courierId") == courier_id:
+            return {"ok": True}
+        now = datetime.now(UTC)
+        patch = {
+            "courierId": courier_id,
+            "courierName": courier.get("name"),
+            "courierPhone": courier.get("phone") or "",
+            "courierAssignedAt": now,
+            "deliveryEvents": ArrayUnion([{"step": "assigned", "at": int(now.timestamp() * 1000), "by": user.uid, "note": f"Remplace {order.get('courierName')}" if order.get("courierName") else None}]),
+        }
+        if order.get("status") == "ready":
+            patch["deliveryStep"] = "assigned"
+        await db.run_transaction(lambda tx: tx.update(f"orders/{order_id}", patch))
+        if _is_real_uid(order.get("userId")):
+            await push_order_status_safe({"orderId": order_id, "status": "confirmed", "userId": order.get("userId")}, 4000) if False else None
+        # notify client
+        try:
+            from app.core.firestore_rest import get_firestore as _gf
+
+            live_db = await _gf("live")
+            await live_db.run_transaction(lambda tx: tx.create(f"notifications/assign-{order_id}", {
+                "audience": "users",
+                "recipientIds": [order.get("userId")],  # type: ignore[union-attr]
+                "type": "order",
+                "title": "Livreur assigné",
+                "desc": f"{courier.get('name')} s'occupera de votre commande #{short_id(order_id)}.",
+                "createdBy": "system",
+                "meta": {"orderId": order_id},
+                "readBy": [],
+                "createdAt": now,
+            }))
+        except Exception:
+            pass
+        return {"ok": True}
+
+    # arrive / issue
+    if action in ("arrive", "issue"):
+        note = str(body.get("note") or "").strip()[:140]
+        if action == "issue" and len(note) < 3:
+            raise AppError(400, "Précisez le problème.", "INVALID")
+        step = "arrived" if action == "arrive" else "issue"
+        order = await db.get_document(f"orders/{order_id}")
+        if not order:
+            raise AppError(404, "Commande introuvable.", "NOT_FOUND")
+        if order.get("status") != "delivering":
+            raise AppError(409, "La commande n'est pas en livraison.", "BAD_STATE")
+        now = datetime.now(UTC)
+        await db.run_transaction(lambda tx: tx.update(f"orders/{order_id}", {
+            "deliveryStep": step,
+            "deliveryEvents": ArrayUnion([{"step": step, "at": int(now.timestamp() * 1000), "by": user.uid, "note": note}]),
+        }))
+        if _is_real_uid(order.get("userId")):
+            title = "Votre livreur est arrivé" if action == "arrive" else "Information sur votre livraison"
+            desc = (f"{order.get('courierName') or 'Le livreur'} est à votre adresse (commande #{short_id(order_id)})."
+                    if action == "arrive" else f"Commande #{short_id(order_id)} : {note}")
+            try:
+                live_db = await get_firestore("live")
+                await live_db.run_transaction(lambda tx: tx.create(f"notifications/{step}-{order_id}", {
+                    "audience": "users",
+                    "recipientIds": [order.get("userId")],  # type: ignore[union-attr]
+                    "type": "order",
+                    "title": title,
+                    "desc": desc,
+                    "createdBy": "system",
+                    "meta": {"orderId": order_id},
+                    "readBy": [],
+                    "createdAt": now,
+                }))
+            except Exception:
+                pass
+        return {"ok": True}
 
     # notify
     if action == "notify":
