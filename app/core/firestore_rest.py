@@ -39,6 +39,13 @@ class ArrayRemove:
         self.values = values
 
 
+class DeleteField:
+    """Supprime un champ lors d'un `update` (équivalent de firestore.FieldValue.delete())."""
+
+
+DELETE_FIELD = DeleteField()
+
+
 SERVER_TIMESTAMP = ServerTimestamp()
 
 
@@ -309,10 +316,11 @@ class Transaction:
 
     def _put(self, path: str, data: dict[str, Any], exists: bool) -> None:
         plain, transforms = _split_ops(data)
+        deleted = {k for k, v in plain.items() if isinstance(v, DeleteField)}
         write: dict[str, Any] = {
             "update": {
                 "name": f"projects/{self._client.project_id}/databases/(default)/documents/{path}",
-                "fields": {k: _encode_value(v) for k, v in plain.items()},
+                "fields": {k: _encode_value(v) for k, v in plain.items() if k not in deleted},
             },
             "currentDocument": {"exists": exists},
         }
