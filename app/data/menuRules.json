@@ -1,0 +1,34 @@
+{
+  "_source": "Grammaire des menus. Associations féculent / sauce : PDF « Base de Connaissances… pour Agent IA » section 3 (placali → sauce graine ou gombo ; foutou → sauce graine ou claire ; fufu → sauce gombo ; attiéké de garba jamais avec une sauce). Le reste découle des catégories du catalogue. Les motifs sont comparés au nom de la recette sans accents ni majuscules.",
+  "exclureRubriques": [
+    "Recettes au micro-ondes",
+    "Recettes à l'air fryer",
+    "Recettes à la friteuse",
+    "Recettes à la cocotte-minute",
+    "Recettes au cuiseur à riz"
+  ],
+  "entreesPrincipales": ["Soupes et potages"],
+  "petitDej": {
+    "types": ["petit-dej"],
+    "rubriques": ["Fruits, laitages et boissons du matin", "Bouillies et céréales du matin", "Pains et tartines", "Œufs et plats salés"]
+  },
+  "feculentsSeuls": "^(placali|foutou|fufu|foufou)\\b",
+  "sauces": [
+    { "match": "sauce graine", "feculents": ["^placali$", "^foutou"] },
+    { "match": "sauce gombo", "feculents": ["^placali$", "^(fufu|foufou)"] },
+    { "match": "sauce claire", "feculents": ["^foutou"] }
+  ],
+  "interdits": [
+    { "match": "attieke.*sauce (graine|gombo|claire)", "raison": "Les PDF n'associent jamais l'attiéké à ces sauces : graine → placali ou foutou, gombo → placali ou fufu, claire → foutou." }
+  ],
+  "noyau": [
+    "^garba$",
+    "^attieke (poisson|au poisson|et sardines|au poulet braise)",
+    "omelette a l'attieke|attieke aux oeufs",
+    "gesier",
+    "kedjenou",
+    "^alloco",
+    "poisson braise a l'ivoirienne"
+  ],
+  "ivoirien": { "cuisines": ["ivoirienne", "africaine"], "minimumRepas": 12, "minimumPetitDej": 8 }
+}

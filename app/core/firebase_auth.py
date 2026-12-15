@@ -18,6 +18,7 @@ from app.core.service_account import create_custom_token
 class AuthUser:
     uid: str
     email: str | None = None
+    display_name: str | None = None
 
 
 async def verify_id_token(id_token: str | None) -> AuthUser | None:
@@ -46,14 +47,37 @@ async def verify_id_token(id_token: str | None) -> AuthUser | None:
         if not users:
             return None
         user = users[0]
-        return AuthUser(uid=user["localId"], email=user.get("email"))
+        return AuthUser(uid=user["localId"], email=user.get("email"), display_name=user.get("displayName"))
     except Exception:
         return None
 
 
-async def is_certified(uid: str) -> bool | None:
-    """Lit publicProfiles/{uid}.verified dans le projet communauté (ou principal)."""
+async def _postgres_dict(session: Any, repo_factory: Any, uid: str) -> dict[str, Any] | None:
+    """Lit un document via un repository Postgres (session fournie ou éphémère)."""
+    if session is not None:
+        return await repo_factory(session).get_dict(uid)
+    from app.core.config import get_settings
+
+    if not get_settings().postgres_configured:
+        return None
+    from app.core.db import get_session_factory
+
+    async with get_session_factory()() as ephemeral:
+        return await repo_factory(ephemeral).get_dict(uid)
+
+
+async def is_certified(uid: str, session: Any = None) -> bool | None:
+    """Lit publicProfiles/{uid}.verified (Postgres si configuré, sinon Firestore)."""
     try:
+        from app.core.config import get_settings
+
+        if session is not None or get_settings().postgres_configured:
+            from app.repositories.users import PublicProfileRepository
+
+            profile = await _postgres_dict(session, PublicProfileRepository, uid)
+            if profile is None:
+                return False
+            return profile.get("verified") is True
         from app.core.firestore_rest import get_firestore
 
         db = await get_firestore("community")
@@ -65,7 +89,16 @@ async def is_certified(uid: str) -> bool | None:
         return None
 
 
-async def _user_profile(uid: str) -> dict[str, Any] | None:
+async def _user_profile(uid: str, session: Any = None) -> dict[str, Any] | None:
+    from app.core.config import get_settings
+
+    if session is not None or get_settings().postgres_configured:
+        try:
+            from app.repositories.users import UserRepository
+
+            return await _postgres_dict(session, UserRepository, uid)
+        except Exception:
+            return None
     from app.core.firestore_rest import get_firestore
 
     db = await get_firestore("core")
@@ -89,8 +122,8 @@ async def create_session_tokens(uid: str, claims: dict[str, Any]) -> dict[str, A
     }
 
 
-async def build_claims(uid: str) -> dict[str, Any]:
-    profile = await _user_profile(uid)
+async def build_claims(uid: str, session: Any = None) -> dict[str, Any]:
+    profile = await _user_profile(uid, session)
     role = (profile or {}).get("role") or "client"
     is_team = role in ("vendeur", "admin")
     claims: dict[str, Any] = {

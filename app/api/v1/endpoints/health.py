@@ -5,6 +5,7 @@ import os
 from fastapi import APIRouter
 
 from app.core.config import get_settings
+from app.core.db import ping as postgres_ping
 from app.core.jeko import jeko_config
 from app.core.service_account import get_service_account
 
@@ -23,8 +24,13 @@ async def ready() -> dict:
     community = await get_service_account("community")
     live = await get_service_account("live")
     cfg = jeko_config()
+    postgres_ok = await postgres_ping()
     return {
         "ok": core is not None,
+        "postgres": {
+            "configured": settings.postgres_configured,
+            "ready": postgres_ok,
+        },
         "firebase": {
             "core": core is not None,
             "community": community is not None,

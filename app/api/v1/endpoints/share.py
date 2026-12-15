@@ -3,11 +3,13 @@ from __future__ import annotations
 import os
 import re
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.cloudinary import cloud_name_of
-from app.core.firestore_rest import get_firestore
+from app.core.db import get_session
+from app.repositories.community import RecipeRepository
 
 router = APIRouter()
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -24,7 +26,7 @@ def _clip(s, n: int) -> str:
 
 
 @router.get("/share")
-async def share(request: Request) -> HTMLResponse:
+async def share(request: Request, session: AsyncSession = Depends(get_session)) -> HTMLResponse:
     recipe_id = request.query_params.get("id")
     if not recipe_id or not ID_RE.fullmatch(recipe_id):
         # try path
@@ -38,17 +40,18 @@ async def share(request: Request) -> HTMLResponse:
     recipe = None
     if recipe_id:
         try:
-            db = await get_firestore("community")
-            r = await db.get_document(f"recipes/{recipe_id}")
+            r = await RecipeRepository(session).get_dict(recipe_id)
             if r and (not r.get("status") or r.get("status") == "published"):
                 recipe = r
         except Exception:
             recipe = None
 
     if recipe:
-        title = _clip(recipe.get("titre"), 100)
+        # `titre`/`tempsPrep`/… : format historique (champ `extra`) ;
+        # `title`/`durationMinutes` : colonnes du modèle communauté.
+        title = _clip(recipe.get("titre") or recipe.get("title"), 100)
         author = recipe.get("authorName")
-        total = (recipe.get("tempsPrep") or 0) + (recipe.get("tempsCuisson") or 0)
+        total = (recipe.get("tempsPrep") or 0) + (recipe.get("tempsCuisson") or 0) or (recipe.get("durationMinutes") or 0)
         bits = []
         if author:
             bits.append(f"Recette de {author}")

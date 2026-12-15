@@ -23,7 +23,12 @@ async def lifespan(_: FastAPI):
 
     if not jeko_config().ready:
         logger.warning("Configuration Jèko incomplète : /api/jeko renverra 503 JEKO_CONFIG")
+    if not settings.postgres_configured:
+        logger.warning("DATABASE_URL manquant : endpoints Postgres indisponibles (migration Neon en cours)")
     yield
+    from app.core.db import dispose_engine
+
+    await dispose_engine()
 
 
 app = FastAPI(

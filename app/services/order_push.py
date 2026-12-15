@@ -1,15 +1,20 @@
-"""Portage de api/_lib/orderPush.js : notification + push à chaque étape de commande."""
+"""Notification + push à chaque étape de commande (PostgreSQL/Neon)."""
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.firestore_rest import get_firestore
+from app.core.db import get_session_factory
 from app.core.service_account import get_service_account
+from app.repositories.commerce import OrderRepository
+from app.repositories.live import NotificationRepository, PushTokenRepository
 
 COPY = {
     "pending": lambda oid: ("Commande reçue", f"Nous avons bien reçu votre commande #{oid}. Yâmarché la confirme très vite."),
@@ -30,6 +35,15 @@ def short_id(order_id: str) -> str:
 
 def _is_real_uid(uid: Any) -> bool:
     return bool(uid) and uid != "guest"
+
+
+@asynccontextmanager
+async def _session_scope(session: AsyncSession | None) -> AsyncIterator[tuple[AsyncSession, bool]]:
+    if session is not None:
+        yield session, False
+        return
+    async with get_session_factory()() as ephemeral:
+        yield ephemeral, True
 
 
 async def _send_one(token: str, data: dict[str, Any], sa) -> dict[str, Any]:
@@ -59,73 +73,82 @@ async def _send_one(token: str, data: dict[str, Any], sa) -> dict[str, Any]:
         return {"ok": False, "dead": False}
 
 
-async def push_order_status(order_id: str, status: str, user_id: str | None = None) -> dict[str, Any]:
+async def push_order_status(
+    order_id: str,
+    status: str,
+    user_id: str | None = None,
+    session: AsyncSession | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    # Compat : certains appelants passent `userId` (camelCase) via le dict d'args.
+    if not user_id:
+        user_id = kwargs.get("userId")
     copy = COPY.get(status)
     if not copy:
         return {"skipped": "statut sans notification"}
 
-    core_sa = await get_service_account("core")
     live_sa = await get_service_account("live")
-    if not core_sa or not live_sa:
+    if not live_sa:
         return {"skipped": "push non configuré"}
-
-    if not user_id:
-        db = await get_firestore("core")
-        order = await db.get_document(f"orders/{order_id}")
-        user_id = (order or {}).get("userId")
-    if not _is_real_uid(user_id):
-        return {"skipped": "client sans compte"}
 
     oid = short_id(order_id)
     title, desc = copy(oid)
     notification_id = f"order-{order_id}-{status}"
-    live_db = await get_firestore("live")
 
-    created = False
-    try:
-        async def work(tx):
-            existing = await tx.get(f"notifications/{notification_id}")
-            if existing is not None:
-                return False
-            tx.create(f"notifications/{notification_id}", {
-                "audience": "users",
-                "recipientIds": [user_id],
-                "type": "order",
-                "createdBy": "system",
-                "title": title,
-                "desc": desc,
-                "meta": {"orderId": order_id, "status": status},
-                "readBy": [],
-                "createdAt": datetime.now(UTC),
-                "pushedAt": datetime.now(UTC),
-            })
-            return True
+    async with _session_scope(session) as (sess, own):
+        if not user_id:
+            order = await OrderRepository(sess).get_dict(order_id)
+            user_id = (order or {}).get("userId")
+        if not _is_real_uid(user_id):
+            return {"skipped": "client sans compte"}
 
-        created = await live_db.run_transaction(work)
-    except Exception:
-        return {"skipped": "erreur"}
+        notifications = NotificationRepository(sess)
+        if await notifications.get(notification_id) is not None:
+            return {"skipped": "déjà notifié"}
+        now = datetime.now(UTC)
+        try:
+            await notifications.create_dict(
+                {
+                    "audience": "users",
+                    "recipientIds": [user_id],
+                    "type": "order",
+                    "createdBy": "system",
+                    "title": title,
+                    "desc": desc,
+                    "meta": {"orderId": order_id, "status": status},
+                    "readBy": [],
+                    "createdAt": now,
+                    "pushedAt": now,
+                },
+                notification_id,
+            )
+            await sess.flush()
+            if own:
+                await sess.commit()
+        except Exception:
+            await sess.rollback()
+            return {"skipped": "erreur"}
 
-    if not created:
-        return {"skipped": "déjà notifié"}
+        tokens_repo = PushTokenRepository(sess)
+        token_objs = await tokens_repo.list_for_users([str(user_id)], limit=20)
+        tokens = list(dict.fromkeys(obj.token for obj in token_objs if obj.token))[:20]
+        if not tokens:
+            return {"sent": 0, "devices": 0}
 
-    tokens_docs = await live_db.query_in("pushTokens", "userId", [user_id], limit=20)
-    tokens = [t for t in {d.get("token") for d in (tokens_docs or []) if d.get("token")} if isinstance(t, str)]
-    tokens = tokens[:20]
-    if not tokens:
-        return {"sent": 0, "devices": 0}
-
-    data = {"title": title, "body": desc, "url": f"/?open=orders:{order_id}", "tag": f"order-{order_id}-{status}", "type": "order"}
-    sent = 0
-    failed = 0
-    for token in tokens:
-        r = await _send_one(token, data, live_sa)
-        if r.get("ok"):
-            sent += 1
-        else:
-            failed += 1
-            if r.get("dead"):
-                await live_db.delete_document(f"pushTokens/{token}")
-    return {"sent": sent, "failed": failed, "devices": len(tokens)}
+        data = {"title": title, "body": desc, "url": f"/?open=orders:{order_id}", "tag": f"order-{order_id}-{status}", "type": "order"}
+        sent = 0
+        failed = 0
+        for token in tokens:
+            r = await _send_one(token, data, live_sa)
+            if r.get("ok"):
+                sent += 1
+            else:
+                failed += 1
+                if r.get("dead"):
+                    await tokens_repo.delete(token)
+        if own:
+            await sess.commit()
+        return {"sent": sent, "failed": failed, "devices": len(tokens)}
 
 
 async def push_order_status_safe(args: dict[str, Any], timeout_ms: int = 6000) -> dict[str, Any]:

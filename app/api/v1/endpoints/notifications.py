@@ -1,3 +1,5 @@
+"""Création de notifications (PostgreSQL/Neon)."""
+
 from __future__ import annotations
 
 import re
@@ -6,12 +8,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.firebase_auth import AuthUser
-from app.core.firestore_rest import get_firestore
 from app.core.rate_limit import RateLimiter
 from app.core.security import current_user, get_user_doc, has_module_access
+from app.repositories.live import NotificationRepository
 
 router = APIRouter()
 _limiter = RateLimiter()
@@ -21,12 +25,16 @@ STAFF_MODULES_FOR_AUDIENCE = {
 }
 
 
-def _clip(v, n: int) -> str:
+def _clip(v: Any, n: int) -> str:
     return " ".join(str(v or "").split())[:n]
 
 
 @router.post("/notifications")
-async def create_notification(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def create_notification(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     if not _limiter.allow(f"notifications:{user.uid}", 60, 60_000):
         raise AppError(429, "Trop de notifications, réessayez dans une minute.", "RATE")
     body = await request.json()
@@ -54,12 +62,12 @@ async def create_notification(request: Request, user: AuthUser = Depends(current
     meta = body.get("meta")
     if not isinstance(meta, dict):
         meta = {}
-    clean_meta = {}
+    clean_meta: dict[str, Any] = {}
     for k, v in list(meta.items())[:10]:
         if isinstance(k, str) and re.fullmatch(r"[a-zA-Z_]{1,30}", k) and isinstance(v, (str, int, float, bool)):
             clean_meta[k] = v if not isinstance(v, str) else v[:120]
 
-    user_doc = await get_user_doc(user.uid)
+    user_doc = await get_user_doc(user.uid, session)
     is_staff = user_doc is not None and user_doc.get("role") in ("vendeur", "admin") and user_doc.get("status") == "active"
 
     if audience == "all":
@@ -76,13 +84,9 @@ async def create_notification(request: Request, user: AuthUser = Depends(current
         if ntype == "community" and not is_staff and len(recipient_ids) > 1:
             raise AppError(400, "Une seule notification par destinataire.", "INVALID")
 
-    db = await get_firestore("live")
-    nid = None
-
-    async def work(tx):
-        nonlocal nid
-        nid = secrets.token_hex(10)
-        tx.create(f"notifications/{nid}", {
+    nid = secrets.token_hex(10)
+    await NotificationRepository(session).create_dict(
+        {
             "audience": audience,
             "recipientIds": recipient_ids,
             "type": ntype,
@@ -92,8 +96,8 @@ async def create_notification(request: Request, user: AuthUser = Depends(current
             "meta": clean_meta,
             "readBy": [],
             "createdAt": datetime.now(UTC),
-        })
-
-    await db.run_transaction(work)
-
+        },
+        nid,
+    )
+    await session.commit()
     return {"ok": True, "notificationId": nid}

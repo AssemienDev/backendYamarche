@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     site_url: str = "http://localhost:8080"
     log_level: str = "INFO"
 
+    # PostgreSQL (Neon). DATABASE_URL = chaîne poolée (PgBouncer) pour l'app ;
+    # DIRECT_URL = connexion directe, réservée aux migrations Alembic.
+    database_url: str = ""
+    direct_url: str = ""
+
     firebase_project_id: str = ""
     firebase_api_key: str = ""
     firebase_service_account: str = ""
@@ -68,8 +73,14 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
 
+    @property
+    def postgres_configured(self) -> bool:
+        return bool(self.database_url or self.direct_url)
+
     def validate_runtime(self) -> None:
         if self.is_production:
+            if not self.database_url:
+                raise RuntimeError("DATABASE_URL manquant côté serveur (Neon, chaîne poolée)")
             if not self.firebase_service_account and not self.firebase_service_account_path:
                 raise RuntimeError("FIREBASE_SERVICE_ACCOUNT manquant côté serveur")
             if not self.firebase_project_id:

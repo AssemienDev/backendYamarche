@@ -1,13 +1,17 @@
+"""Paiements Jèko : initiation, statut et webhook (PostgreSQL/Neon)."""
+
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_session
 from app.core.errors import AppError
-from app.core.firestore_rest import get_firestore
 from app.core.jeko import (
     build_reference,
     create_payment_link,
@@ -21,14 +25,20 @@ from app.core.jeko import (
 )
 from app.core.rate_limit import RateLimiter
 from app.core.security import current_user
-from app.core.service_account import get_service_account
+from app.repositories.commerce import JekoLinkRepository, OrderRepository, SettingsRepository
 from app.services.jeko_settle import notify_staff_once, settle_order
 
 router = APIRouter()
 _limiter = RateLimiter()
 
+ORDER_ID_RE = re.compile(r"[A-Za-z0-9_-]{4,64}")
 
-async def _handle_webhook(request: Request, raw: bytes) -> dict[str, Any]:
+
+def _session_orders(session: AsyncSession) -> OrderRepository:
+    return OrderRepository(session)
+
+
+async def _handle_webhook(request: Request, raw: bytes, session: AsyncSession) -> dict[str, Any]:
     cfg = jeko_config()
     if not cfg.webhook_secret:
         raise AppError(503, "Webhook non configuré.", "JEKO_CONFIG")
@@ -53,14 +63,9 @@ async def _handle_webhook(request: Request, raw: bytes) -> dict[str, Any]:
     if parsed and not request_id:
         return {"ok": True, "ignored": True}
 
-    sa = await get_service_account("core")
-    if not sa:
-        raise AppError(503, "Service indisponible.", "SERVICE_UNAVAILABLE")
-
     # Paiement par lien
     if not parsed:
-        db = await get_firestore("core")
-        mapping = await db.get_document(f"jekoLinks/{link_id}")
+        mapping = await JekoLinkRepository(session).get_dict(link_id)
         if not (mapping and mapping.get("orderId")):
             return {"ok": True, "ignored": True}
         hook_store = str(body.get("storeId") or body.get("transactionDetails", {}).get("storeId") or "")
@@ -71,47 +76,53 @@ async def _handle_webhook(request: Request, raw: bytes) -> dict[str, Any]:
         except AppError:
             link = None
         if link is not None and link.get("amount", {}).get("amount") is not None and int(link["amount"]["amount"]) != int(mapping.get("amountCents") or 0):  # type: ignore[arg-type]
-                await notify_staff_once(
-                    f"jeko-mismatch-{mapping['orderId']}",
-                    "Paiement Jèko à vérifier",
-                    f"#{str(mapping['orderId'])[:8].upper()} : le montant du lien Jèko ne correspond pas à la commande. Vérifier dans le tableau de bord Jèko avant d'encaisser.",
-                    mapping["orderId"],
-                )
-                return {"ok": True, "state": "mismatch"}
+            await notify_staff_once(
+                f"jeko-mismatch-{mapping['orderId']}",
+                "Paiement Jèko à vérifier",
+                f"#{str(mapping['orderId'])[:8].upper()} : le montant du lien Jèko ne correspond pas à la commande. Vérifier dans le tableau de bord Jèko avant d'encaisser.",
+                mapping["orderId"],
+                session=session,
+            )
+            await session.commit()
+            return {"ok": True, "state": "mismatch"}
         hook_amount = body.get("amount")
         if isinstance(hook_amount, dict) and hook_amount.get("amount") is not None:
             paid_cents = int(hook_amount["amount"])
         else:
             paid_cents = int(mapping.get("amountCents") or 0)
-        outcome = await settle_order(mapping["orderId"], {
-            "id": link_id,
-            "status": "success",
-            "reference": build_reference(mapping["orderId"], 0),
-            "transaction": {"id": body.get("id"), "amount": {"amount": paid_cents}},
-        })
+        outcome = await settle_order(
+            mapping["orderId"],
+            {
+                "id": link_id,
+                "status": "success",
+                "reference": build_reference(mapping["orderId"], 0),
+                "transaction": {"id": body.get("id"), "amount": {"amount": paid_cents}},
+            },
+            session=session,
+        )
+        await session.commit()
         return {"ok": True, "state": outcome.get("state")}
 
     # Paiement par demande
     jeko_request = await get_payment_request(request_id)
-    outcome = await settle_order(parsed["orderId"], jeko_request)
+    outcome = await settle_order(parsed["orderId"], jeko_request, session=session)
+    await session.commit()
     return {"ok": True, "state": outcome.get("state")}
 
 
-async def _handle_pay(sa, uid: str, body: dict[str, Any]) -> dict[str, Any]:
+async def _handle_pay(session: AsyncSession, uid: str, body: dict[str, Any]) -> dict[str, Any]:
     order_id = body.get("orderId")
-    if not isinstance(order_id, str) or not __import__("re").fullmatch(r"[A-Za-z0-9_-]{4,64}", order_id):
+    if not isinstance(order_id, str) or not ORDER_ID_RE.fullmatch(order_id):
         raise AppError(400, "Commande invalide.", "INVALID")
     cfg = jeko_config()
     if not cfg.ready:
         raise AppError(503, "Paiement indisponible pour le moment. Contactez le support Yâmarché.", "JEKO_CONFIG")
 
-    db = await get_firestore("core")
-    settings = await db.get_document("settings/app")
-    settings = settings or {}
+    orders = _session_orders(session)
+    settings = await SettingsRepository(session).get_data("app")
     methods = _resolve_payment_methods(settings)
 
-    # Étape 1 : valider la commande et réserver une tentative
-    order = await db.get_document(f"orders/{order_id}")
+    order = await orders.get_dict(order_id)
     if not order or order.get("userId") != uid:
         raise AppError(404, "Commande introuvable.", "NOT_FOUND")
     if order.get("paymentStatus") == "paid":
@@ -128,20 +139,22 @@ async def _handle_pay(sa, uid: str, body: dict[str, Any]) -> dict[str, Any]:
         raise AppError(400, "Montant de commande invalide.", "INVALID")
 
     attempt = int(order.get("jekoAttempts") or 0) + 1
-    await db.run_transaction(lambda tx: tx.update(f"orders/{order_id}", {"jekoAttempts": attempt}))
+    await orders.update_dict(order_id, {"jekoAttempts": attempt})
+    await session.commit()
 
     # Moyen « online » : lien de paiement à usage unique, le client choisit son opérateur sur la page Jèko.
     if _is_link_method(method.get("id")):
-        return await _pay_by_link(sa, uid, order_id, order, method.get("id"))
+        return await _pay_by_link(session, uid, order_id, order, method.get("id"))
 
-    # Étape 2 : réutiliser une tentative récente
+    # Réutiliser une tentative récente
     if order.get("jekoPaymentRequestId"):
         try:
             prev = await get_payment_request(order["jekoPaymentRequestId"])
         except AppError:
             prev = None
         if prev:
-            outcome = await settle_order(order_id, prev)
+            outcome = await settle_order(order_id, prev, session=session)
+            await session.commit()
             if outcome.get("state") in ("paid", "already"):
                 return {"paid": True}
             started = int(order.get("jekoStartedAtMs") or 0)
@@ -149,7 +162,7 @@ async def _handle_pay(sa, uid: str, body: dict[str, Any]) -> dict[str, Any]:
             if prev.get("status") == "pending" and fresh and order.get("jekoMethod") == method.get("id") and order.get("jekoRedirectUrl"):
                 return {"paid": False, "redirectUrl": order["jekoRedirectUrl"]}
 
-    # Étape 3 : nouvelle demande de paiement chez Jèko.
+    # Nouvelle demande de paiement chez Jèko.
     base = f"{jeko_config().app_url}/paiement/retour?order={order_id}"
     created = await create_payment_request(
         order_id=order_id,
@@ -159,19 +172,23 @@ async def _handle_pay(sa, uid: str, body: dict[str, Any]) -> dict[str, Any]:
         success_url=f"{base}&status=success",
         error_url=f"{base}&status=error",
     )
-    await db.run_transaction(lambda tx: tx.update(f"orders/{order_id}", {
-        "paymentMethod": method.get("id"),
-        "jekoPaymentRequestId": created["id"],
-        "jekoReference": created["reference"],
-        "jekoRedirectUrl": created["redirectUrl"],
-        "jekoMethod": method.get("id"),
-        "jekoStatus": "pending",
-        "jekoStartedAtMs": int(datetime.now().timestamp() * 1000),
-    }))
+    await orders.update_dict(
+        order_id,
+        {
+            "paymentMethod": method.get("id"),
+            "jekoPaymentRequestId": created["id"],
+            "jekoReference": created["reference"],
+            "jekoRedirectUrl": created["redirectUrl"],
+            "jekoMethod": method.get("id"),
+            "jekoStatus": "pending",
+            "jekoStartedAtMs": int(datetime.now().timestamp() * 1000),
+        },
+    )
+    await session.commit()
     return {"paid": False, "redirectUrl": created["redirectUrl"]}
 
 
-async def _pay_by_link(sa, uid, order_id, order, method):
+async def _pay_by_link(session: AsyncSession, uid: str, order_id: str, order: dict[str, Any], method) -> dict[str, Any]:
     if order.get("jekoKind") == "link" and order.get("jekoPaymentRequestId") and order.get("jekoRedirectUrl"):
         try:
             prev = await get_payment_link(order["jekoPaymentRequestId"])
@@ -181,32 +198,35 @@ async def _pay_by_link(sa, uid, order_id, order, method):
             return {"paid": False, "redirectUrl": order["jekoRedirectUrl"]}
         if prev and (datetime.now().timestamp() * 1000) - int(order.get("jekoStartedAtMs") or 0) < 30 * 60 * 1000:
             raise AppError(409, "Votre paiement est en cours de vérification. Il sera confirmé automatiquement dans quelques instants.", "PENDING")
-    created = await create_payment_link(order_id=order_id, amount_fcfa=order.get("total"))
-    db = await get_firestore("core")
-    await db.run_transaction(lambda tx: _create_link_tx(tx, created, order_id, uid, order, method))
+    created = await create_payment_link(order_id=order_id, amount_fcfa=float(order.get("total") or 0))
+    orders = _session_orders(session)
+    await JekoLinkRepository(session).create_dict(
+        {"orderId": order_id, "userId": uid, "amountCents": to_cents(order.get("total")), "createdAt": datetime.now(UTC)},
+        created["id"],
+    )
+    await orders.update_dict(
+        order_id,
+        {
+            "paymentMethod": method,
+            "jekoKind": "link",
+            "jekoPaymentRequestId": created["id"],
+            "jekoReference": None,
+            "jekoRedirectUrl": created["link"],
+            "jekoMethod": method,
+            "jekoStatus": "pending",
+            "jekoStartedAtMs": int(datetime.now().timestamp() * 1000),
+        },
+    )
+    await session.commit()
     return {"paid": False, "redirectUrl": created["link"]}
 
 
-def _create_link_tx(tx, created, order_id, uid, order, method):
-    tx.create(f"jekoLinks/{created['id']}", {"orderId": order_id, "userId": uid, "amountCents": to_cents(order.get("total")), "createdAt": datetime.now(UTC)})
-    tx.update(f"orders/{order_id}", {
-        "paymentMethod": method,
-        "jekoKind": "link",
-        "jekoPaymentRequestId": created["id"],
-        "jekoReference": None,
-        "jekoRedirectUrl": created["link"],
-        "jekoMethod": method,
-        "jekoStatus": "pending",
-        "jekoStartedAtMs": int(datetime.now().timestamp() * 1000),
-    })
-
-
-async def _handle_status(sa, uid, body):
+async def _handle_status(session: AsyncSession, uid: str, body: dict[str, Any]) -> dict[str, Any]:
     order_id = body.get("orderId")
-    if not isinstance(order_id, str) or not __import__("re").fullmatch(r"[A-Za-z0-9_-]{4,64}", order_id):
+    if not isinstance(order_id, str) or not ORDER_ID_RE.fullmatch(order_id):
         raise AppError(400, "Commande invalide.", "INVALID")
-    db = await get_firestore("core")
-    order = await db.get_document(f"orders/{order_id}")
+    orders = _session_orders(session)
+    order = await orders.get_dict(order_id)
     if not order or order.get("userId") != uid:
         raise AppError(404, "Commande introuvable.", "NOT_FOUND")
     if order.get("paymentStatus") == "paid":
@@ -228,11 +248,14 @@ async def _handle_status(sa, uid, body):
                     "Lien Jèko utilisé, paiement non confirmé",
                     f"#{str(order_id)[:8].upper()} · {_fcfa(order.get('total'))} : le lien de paiement n'est plus utilisable mais Jèko n'a pas confirmé (webhook). Vérifier dans le tableau de bord Jèko, puis utiliser « Encaisser » sur la commande.",
                     order_id,
+                    session=session,
                 )
+                await session.commit()
                 return {"paid": False, "status": "review"}
         return {"paid": False, "status": "pending"}
     request = await get_payment_request(order["jekoPaymentRequestId"])
-    outcome = await settle_order(order_id, request)
+    outcome = await settle_order(order_id, request, session=session)
+    await session.commit()
     if outcome.get("state") in ("paid", "already"):
         return {"paid": True, "status": "paid"}
     if outcome.get("state") == "paid_after_cancel":
@@ -276,11 +299,10 @@ def _is_link_method(method_id):
 
 
 @router.post("/jeko")
-async def jeko(request: Request) -> dict[str, Any]:
+async def jeko(request: Request, session: AsyncSession = Depends(get_session)) -> dict[str, Any]:
     raw = await request.body()
     if request.headers.get("jeko-signature"):
-        return await _handle_webhook(request, raw)
-
+        return await _handle_webhook(request, raw, session)
 
     user = await current_user(request.headers.get("authorization"))
     if not _limiter.allow(f"jeko:{user.uid}", 40, 60_000):
@@ -289,12 +311,9 @@ async def jeko(request: Request) -> dict[str, Any]:
         body = json.loads(raw.decode("utf-8")) if raw else {}
     except json.JSONDecodeError:
         raise AppError(400, "Requête invalide.", "INVALID") from None
-    sa = await get_service_account("core")
-    if not sa:
-        raise AppError(503, "Service indisponible (FIREBASE_SERVICE_ACCOUNT manquant côté serveur).", "SERVICE_UNAVAILABLE")
     action = body.get("action")
     if action == "pay":
-        return await _handle_pay(sa, user.uid, body)
+        return await _handle_pay(session, user.uid, body)
     if action == "status":
-        return await _handle_status(sa, user.uid, body)
+        return await _handle_status(session, user.uid, body)
     raise AppError(400, "Action invalide.", "INVALID")

@@ -1,0 +1,21 @@
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    container_name: yamarche-db
+    environment:
+      POSTGRES_USER: yamarche
+      POSTGRES_PASSWORD: yamarche
+      POSTGRES_DB: yamarche_dev
+    ports:
+      - "5433:5432"
+    volumes:
+      - yamarche_pgdata:/var/lib/postgresql/data
+      - ./docker/init-test-db.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yamarche -d yamarche_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  yamarche_pgdata:
