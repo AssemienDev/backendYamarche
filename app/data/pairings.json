@@ -1,0 +1,14 @@
+{
+  "_source": "Règles d'association du PDF « Base de Connaissances… pour Agent IA », section 3. Premier motif qui correspond au nom de la recette (sans accents, minuscules) : l'ordre compte.",
+  "rules": [
+    { "match": "garba", "avec": ["thon frit", "sardines à la tomate"], "note": "L'attiéké de garba ne s'associe jamais à une sauce fluide ou mijotée." },
+    { "match": "placali", "avec": ["sauce graine", "sauce gombo"] },
+    { "match": "foutou", "avec": ["sauce graine", "sauce claire"] },
+    { "match": "fufu|foufou", "avec": ["sauce gombo"] },
+    { "match": "sauce graine", "avec": ["placali", "foutou"] },
+    { "match": "sauce gombo", "avec": ["placali", "fufu"] },
+    { "match": "sauce claire", "avec": ["foutou"] },
+    { "match": "^(poisson (brais|frit)|gesier)", "avec": ["attiéké", "alloco"], "note": "PDF : l'attiéké accompagne poisson braisé ou frit et gésiers ; l'alloco accompagne poissons et viandes." },
+    { "match": "attieke", "avec": ["poisson braisé ou frit", "sauce tomate", "alloco"] }
+  ]
+}

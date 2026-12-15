@@ -1,28 +1,34 @@
-"""Modération des comptes et de l'équipe, côté serveur.
+"""Modération des comptes et de l'équipe, côté serveur (PostgreSQL/Neon).
 
 Remplace les `updateDoc(doc(db, 'users', uid), ...)` du front (clients, équipe,
-profil livreur, certification) afin que les règles Firestore puissent interdire
-au client d'écrire sur les comptes des autres.
+profil livreur, certification). Toutes les lectures/écritures passent par les
+repositories SQLAlchemy dans la session de la requête.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.firebase_auth import AuthUser
-from app.core.firestore_rest import DELETE_FIELD, ArrayUnion, Increment, get_firestore
 from app.core.rate_limit import RateLimiter
-from app.core.security import current_user, get_user_doc, has_module_access
+from app.core.security import current_user, has_module_access
+from app.repositories.catalog import CourierRepository
+from app.repositories.commerce import OrderRepository, SettingsRepository
+from app.repositories.users import PublicProfileRepository, UserRepository
 from app.services.notify import create_notification
 from app.services.pricing.referral import points_entry, referral_config
 
 router = APIRouter()
 _limiter = RateLimiter()
+logger = logging.getLogger("yamarche.users")
 
 UID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 ADMIN_MODULES = {
@@ -47,22 +53,22 @@ def _valid_legal_name(value: Any) -> bool:
     return isinstance(value, str) and 2 <= len(value.strip()) <= 80
 
 
-async def _actor(user: AuthUser) -> tuple[dict[str, Any], bool]:
-    doc = await get_user_doc(user.uid)
+async def _actor(session: AsyncSession, user: AuthUser) -> tuple[dict[str, Any], bool]:
+    doc = await UserRepository(session).get_dict(user.uid)
     if not doc or doc.get("status") != "active" or doc.get("role") not in STAFF_ROLES:
         raise AppError(403, "Réservé à l’équipe Yâmarché.", "FORBIDDEN")
     return doc, doc.get("isOwner") is True
 
 
-async def _require_modules(user: AuthUser, modules: list[str]) -> dict[str, Any]:
-    doc, _ = await _actor(user)
+async def _require_modules(session: AsyncSession, user: AuthUser, modules: list[str]) -> dict[str, Any]:
+    doc, _ = await _actor(session, user)
     if not has_module_access(doc, modules):
         raise AppError(403, "Module non autorisé.", "FORBIDDEN")
     return doc
 
 
-async def _require_owner(user: AuthUser) -> dict[str, Any]:
-    doc, is_owner = await _actor(user)
+async def _require_owner(session: AsyncSession, user: AuthUser) -> dict[str, Any]:
+    doc, is_owner = await _actor(session, user)
     if not is_owner:
         raise AppError(403, "Réservé à l’admin principal.", "FORBIDDEN")
     return doc
@@ -71,19 +77,27 @@ async def _require_owner(user: AuthUser) -> dict[str, Any]:
 async def _notify(uid: str, title: str, desc: str, ntype: str, created_by: str, meta: dict[str, Any] | None = None) -> None:
     if not uid or uid == "guest":
         return
-    await create_notification(
-        audience="users",
-        recipients=[uid],
-        ntype=ntype,
-        title=title,
-        desc=desc,
-        created_by=created_by,
-        meta=meta,
-    )
+    try:
+        await create_notification(
+            audience="users",
+            recipients=[uid],
+            ntype=ntype,
+            title=title,
+            desc=desc,
+            created_by=created_by,
+            meta=meta,
+        )
+    except Exception as exc:  # la mutation est déjà commitée : la notification est secondaire
+        logger.warning("notification utilisateur échouée pour %s : %s", uid, exc)
 
 
 @router.patch("/users/{uid}")
-async def update_user(request: Request, uid: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_user(
+    request: Request,
+    uid: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     if not _limiter.allow(f"users:{user.uid}", 60, 60_000):
         raise AppError(429, "Trop de tentatives, réessayez dans une minute.", "RATE")
     if not UID_RE.fullmatch(uid):
@@ -92,8 +106,8 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
     if not isinstance(body, dict):
         raise AppError(400, "Requête invalide.", "INVALID")
     action = body.get("action")
-    db = await get_firestore("core")
-    target = await db.get_document(f"users/{uid}")
+    users = UserRepository(session)
+    target = await users.get_dict(uid)
     if target is None:
         raise AppError(404, "Compte introuvable.", "NOT_FOUND")
 
@@ -102,15 +116,15 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
     notification: tuple[str, str] | None = None
 
     if action == "whitelist":
-        await _require_modules(user, ["clients", "attente"])
+        await _require_modules(session, user, ["clients", "attente"])
         if uid == user.uid:
             raise AppError(400, "Vous ne pouvez pas modifier votre propre accès.", "INVALID")
         enabled = body.get("whitelisted") is True
         patch.update(
             {
                 "whitelisted": enabled,
-                "whitelistedAt": now if enabled else DELETE_FIELD,
-                "whitelistedBy": user.uid if enabled else DELETE_FIELD,
+                "whitelistedAt": now if enabled else None,
+                "whitelistedBy": user.uid if enabled else None,
             }
         )
         if enabled:
@@ -120,7 +134,7 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
             )
 
     elif action == "status":
-        await _require_modules(user, ["clients"])
+        await _require_modules(session, user, ["clients"])
         if uid == user.uid:
             raise AppError(400, "Vous ne pouvez pas suspendre votre propre compte.", "INVALID")
         status = body.get("status")
@@ -135,7 +149,7 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
         )
 
     elif action == "identity":
-        await _require_modules(user, ["clients"])
+        await _require_modules(session, user, ["clients"])
         changed = False
         if "legalName" in body:
             if not _valid_legal_name(body["legalName"]):
@@ -151,7 +165,7 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
             raise AppError(400, "Aucune modification.", "INVALID")
 
     elif action == "role":
-        await _require_owner(user)
+        await _require_owner(session, user)
         if uid == user.uid:
             raise AppError(400, "Vous ne pouvez pas modifier votre propre rôle.", "INVALID")
         role = body.get("role")
@@ -161,8 +175,8 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
         if role == "vendeur":
             patch["modules"] = []
         else:
-            patch["modules"] = DELETE_FIELD
-            patch["courierId"] = DELETE_FIELD
+            patch["modules"] = None
+            patch["courierId"] = None
         notification = (
             "Ajouté à l’équipe" if role == "vendeur" else "Retiré de l’équipe",
             "Attribuez-lui des modules dans « Équipe & accès »."
@@ -171,7 +185,7 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
         )
 
     elif action == "modules":
-        await _require_owner(user)
+        await _require_owner(session, user)
         if uid == user.uid:
             raise AppError(400, "Vous ne pouvez pas modifier vos propres modules.", "INVALID")
         if target.get("isOwner") is True:
@@ -189,13 +203,13 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
             )
 
     elif action == "courier":
-        await _require_owner(user)
+        await _require_owner(session, user)
         if uid == user.uid:
             raise AppError(400, "Vous ne pouvez pas modifier votre propre profil.", "INVALID")
         courier_id = body.get("courierId")
         if not isinstance(courier_id, str) or not UID_RE.fullmatch(courier_id):
             raise AppError(400, "Fiche livreur invalide.", "INVALID")
-        courier = await db.get_document(f"couriers/{courier_id}")
+        courier = await CourierRepository(session).get_dict(courier_id)
         if not courier or courier.get("active") is False:
             raise AppError(404, "Fiche livreur introuvable.", "NOT_FOUND")
         patch.update({"role": "vendeur", "modules": [COURIER_MODULE], "courierId": courier_id})
@@ -205,26 +219,23 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
         )
 
     elif action == "certified":
-        await _require_modules(user, ["clients", "moderation"])
+        await _require_modules(session, user, ["clients", "moderation"])
         if uid == user.uid:
             raise AppError(400, "Vous ne pouvez pas modifier votre propre certification.", "INVALID")
         verified = body.get("verified") is True
-        community = await get_firestore("community")
-        profile = await community.get_document(f"publicProfiles/{uid}")
+        profiles = PublicProfileRepository(session)
+        profile = await profiles.get_dict(uid)
         if profile is None:
             raise AppError(404, "Ce compte n’a pas encore de profil public.", "NOT_FOUND")
-
-        async def certify_work(tx):
-            tx.update(
-                f"publicProfiles/{uid}",
-                {
-                    "verified": verified,
-                    "verifiedAt": now if verified else DELETE_FIELD,
-                    "verifiedBy": user.uid if verified else DELETE_FIELD,
-                },
-            )
-
-        await community.run_transaction(certify_work)
+        await profiles.update_dict(
+            uid,
+            {
+                "verified": verified,
+                "verifiedAt": now if verified else None,
+                "verifiedBy": user.uid if verified else None,
+            },
+        )
+        await session.commit()
         if verified:
             await _notify(
                 uid,
@@ -239,17 +250,19 @@ async def update_user(request: Request, uid: str, user: AuthUser = Depends(curre
     else:
         raise AppError(400, "Action inconnue.", "INVALID")
 
-    async def work(tx):
-        tx.update(f"users/{uid}", patch)
-
-    await db.run_transaction(work)
+    await users.update_dict(uid, patch)
+    await session.commit()
     if notification:
         await _notify(uid, notification[0], notification[1], "admin", user.uid)
     return {"ok": True, "uid": uid}
 
 
 @router.post("/users/referral-reward")
-async def reward_referrer(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def reward_referrer(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     """Récompense le parrain après la première commande livrée du filleul.
 
     Appelé par le livreur ou l'équipe après validation de la livraison : l'écriture
@@ -260,7 +273,8 @@ async def reward_referrer(request: Request, user: AuthUser = Depends(current_use
     body = await request.json()
     if not isinstance(body, dict):
         raise AppError(400, "Requête invalide.", "INVALID")
-    actor = await get_user_doc(user.uid)
+    users = UserRepository(session)
+    actor = await users.get_dict(user.uid)
     if (
         not actor
         or actor.get("status") != "active"
@@ -271,43 +285,44 @@ async def reward_referrer(request: Request, user: AuthUser = Depends(current_use
     order_id = body.get("orderId")
     if not isinstance(order_id, str) or not UID_RE.fullmatch(order_id):
         raise AppError(400, "Commande invalide.", "BAD_REQUEST")
-    db = await get_firestore("core")
-    order = await db.get_document(f"orders/{order_id}")
+    orders = OrderRepository(session)
+    order = await orders.get_dict(order_id)
     if not order or order.get("status") != "delivered":
         raise AppError(400, "La commande n’est pas livrée.", "INVALID")
     buyer_uid = order.get("userId")
     if not isinstance(buyer_uid, str) or buyer_uid == "guest":
         return {"ok": True, "skipped": "client sans compte"}
 
-    buyer = await db.get_document(f"users/{buyer_uid}")
+    buyer = await users.get_dict(buyer_uid)
     if not buyer or not buyer.get("referredBy") or buyer.get("referralRewarded"):
         return {"ok": True, "skipped": "pas de parrain à récompenser"}
     referrer_uid = str(buyer["referredBy"])
     if referrer_uid == buyer_uid:
         return {"ok": True, "skipped": "auto-parrainage"}
 
-    earlier = await db.query_where_equals("orders", "userId", buyer_uid, limit=1000)
-    if any(o.get("status") == "delivered" and o.get("id") != order_id for o in (earlier or [])):
+    referrer = await users.get_dict(referrer_uid)
+    if referrer is None:
+        return {"ok": True, "skipped": "parrain introuvable"}
+
+    earlier = await orders.list_for_user(buyer_uid, limit=1000)
+    if any(o.status == "delivered" and o.id != order_id for o in earlier):
         return {"ok": True, "skipped": "commande déjà récompensée"}
 
-    settings = await db.get_document("settings/app")
+    settings = await SettingsRepository(session).get_data("app")
     points = int(referral_config(settings or {}).get("pointsPerReferral", 50))
     if points <= 0:
         return {"ok": True, "skipped": "parrainage désactivé"}
 
     label = f"Parrainage : {buyer.get('displayName') or 'un filleul'}"
-
-    async def work(tx):
-        tx.update(
-            f"users/{referrer_uid}",
-            {
-                "points": Increment(points),
-                "pointsHistory": ArrayUnion([points_entry(type_="referral", points=points, label=label, order_id=order_id)]),
-            },
-        )
-        tx.update(f"users/{buyer_uid}", {"referralRewarded": True})
-
-    await db.run_transaction(work)
+    entry = points_entry(type_="referral", points=points, label=label, order_id=order_id)
+    history = list(referrer.get("pointsHistory") or [])
+    history.append(entry)
+    await users.update_dict(
+        referrer_uid,
+        {"points": int(referrer.get("points") or 0) + points, "pointsHistory": history},
+    )
+    await users.update_dict(buyer_uid, {"referralRewarded": True})
+    await session.commit()
     await _notify(
         referrer_uid,
         "Parrainage récompensé",

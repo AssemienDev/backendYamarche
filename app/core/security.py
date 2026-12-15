@@ -27,7 +27,28 @@ async def current_user(authorization: str | None = Header(default=None)) -> Auth
     return user
 
 
-async def get_user_doc(uid: str) -> dict[str, Any] | None:
+async def get_user_doc(uid: str, session: Any = None) -> dict[str, Any] | None:
+    """Profil utilisateur au format dict historique.
+
+    Source prioritaire : PostgreSQL (session fournie, ou `DATABASE_URL` configurée
+    via une session éphémère). Repli Firestore si Postgres n'est pas configuré
+    (transition : les domaines non encore portés lisent Firestore).
+    """
+    from app.core.config import get_settings
+
+    if session is not None:
+        from app.repositories.users import UserRepository
+
+        return await UserRepository(session).get_dict(uid)
+    if get_settings().postgres_configured:
+        try:
+            from app.core.db import get_session_factory
+            from app.repositories.users import UserRepository
+
+            async with get_session_factory()() as ephemeral:
+                return await UserRepository(ephemeral).get_dict(uid)
+        except Exception:
+            return None
     db = await get_firestore("core")
     return await db.get_document(f"users/{uid}")
 

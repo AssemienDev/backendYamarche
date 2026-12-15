@@ -1,0 +1,738 @@
+{
+ "abats": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "agneau": {
+  "prixKg": 7000,
+  "indicatif": true
+ },
+ "ail": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "ananas": {
+  "prixKg": 700,
+  "indicatif": true
+ },
+ "arachide": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "attieke": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "aubergine": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "avocat": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "banane": {
+  "prixKg": 500,
+  "indicatif": true
+ },
+ "baobab": {
+  "prixKg": 4000,
+  "indicatif": true
+ },
+ "basilic": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "betterave": {
+  "prixKg": 1000,
+  "indicatif": true
+ },
+ "beurre": {
+  "prixKg": 5500,
+  "indicatif": true
+ },
+ "biscuits": {
+  "prixKg": 3500,
+  "indicatif": true
+ },
+ "bissap sec": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "blanc de poulet": {
+  "prixKg": 4500,
+  "indicatif": true
+ },
+ "boeuf": {
+  "prixKg": 4500,
+  "indicatif": true
+ },
+ "boeuf hache": {
+  "prixKg": 5500,
+  "indicatif": true
+ },
+ "bouillon": {
+  "prixKg": 3500,
+  "indicatif": true
+ },
+ "cabri": {
+  "prixKg": 5500,
+  "indicatif": true
+ },
+ "cacao": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "cafe": {
+  "prixKg": 8000,
+  "indicatif": true
+ },
+ "calamar": {
+  "prixKg": 5500,
+  "indicatif": true
+ },
+ "canard": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "cannelle": {
+  "prixKg": 10000,
+  "indicatif": true
+ },
+ "carotte": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "celeri": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "chapelure": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "chocolat": {
+  "prixKg": 7000,
+  "indicatif": true
+ },
+ "chou": {
+  "prixKg": 600,
+  "indicatif": true
+ },
+ "ciboulette": {
+  "prixKg": 4000,
+  "indicatif": true
+ },
+ "citron": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "citron vert": {
+  "prixKg": 1800,
+  "indicatif": true
+ },
+ "citronnelle": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "concentre de tomate": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "concombre": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "confiture": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "corossol": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "courge": {
+  "prixKg": 600,
+  "indicatif": true
+ },
+ "courgette": {
+  "prixKg": 1000,
+  "indicatif": true
+ },
+ "couscous": {
+  "prixKg": 1800,
+  "indicatif": true
+ },
+ "crabe": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "creme": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "creme de coco": {
+  "prixKg": 3500,
+  "indicatif": true
+ },
+ "crevettes": {
+  "prixKg": 8000,
+  "indicatif": true
+ },
+ "crevettes sechees": {
+  "prixKg": 15000,
+  "indicatif": true
+ },
+ "cumin": {
+  "prixKg": 9000,
+  "indicatif": true
+ },
+ "curry": {
+  "prixKg": 8000,
+  "indicatif": true
+ },
+ "dattes": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "eau": {
+  "prixKg": 0,
+  "indicatif": true
+ },
+ "eau gazeuse": {
+  "prixKg": 600,
+  "indicatif": true
+ },
+ "epinards": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "escargot": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "farine": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "farine de mais": {
+  "prixKg": 1000,
+  "indicatif": true
+ },
+ "farine de mil": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "farine de riz": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "feuilles infusion": {
+  "prixKg": 4000,
+  "indicatif": true
+ },
+ "feuilles legumes": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "flocons d'avoine": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "fonio": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "fromage": {
+  "prixKg": 9000,
+  "indicatif": true
+ },
+ "fromage frais": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "fromage rape": {
+  "prixKg": 8000,
+  "indicatif": true
+ },
+ "fruit de la passion": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "fruits surgeles": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "fruits tropicaux": {
+  "prixKg": 1000,
+  "indicatif": true
+ },
+ "gambas": {
+  "prixKg": 12000,
+  "indicatif": true
+ },
+ "gari": {
+  "prixKg": 900,
+  "indicatif": true
+ },
+ "gelatine": {
+  "prixKg": 20000,
+  "indicatif": true
+ },
+ "genoise": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "gingembre": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "gingembre en poudre": {
+  "prixKg": 12000,
+  "indicatif": true
+ },
+ "gombo": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "goyave": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "graines de courge": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "grenadine": {
+  "prixKg": 3500,
+  "indicatif": true
+ },
+ "haricots": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "haricots verts": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "huile": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "huile de friture": {
+  "prixKg": 700,
+  "indicatif": true
+ },
+ "huile de palme": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "huile en spray": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "huitres": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "igname": {
+  "prixKg": 700,
+  "indicatif": true
+ },
+ "jus": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "ketchup": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "lait": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "lait caille": {
+  "prixKg": 1800,
+  "indicatif": true
+ },
+ "lait concentre": {
+  "prixKg": 2800,
+  "indicatif": true
+ },
+ "lait de coco": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "lait en poudre": {
+  "prixKg": 5500,
+  "indicatif": true
+ },
+ "lapin": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "lentilles": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "levure": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "liqueur": {
+  "prixKg": 15000,
+  "indicatif": true
+ },
+ "mais frais": {
+  "prixKg": 600,
+  "indicatif": true
+ },
+ "maizena": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "mandarine": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "mangue": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "margarine": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "mayonnaise": {
+  "prixKg": 3500,
+  "indicatif": true
+ },
+ "menthe": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "miel": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "morue": {
+  "prixKg": 7000,
+  "indicatif": true
+ },
+ "moules": {
+  "prixKg": 3500,
+  "indicatif": true
+ },
+ "moutarde": {
+  "prixKg": 4000,
+  "indicatif": true
+ },
+ "mouton": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "muscade": {
+  "prixKg": 12000,
+  "indicatif": true
+ },
+ "navet": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "niebe": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "noix": {
+  "prixKg": 12000,
+  "indicatif": true
+ },
+ "noix de cajou": {
+  "prixKg": 8000,
+  "indicatif": true
+ },
+ "noix de coco": {
+  "prixKg": 900,
+  "indicatif": true
+ },
+ "noix de coco rapee": {
+  "prixKg": 4000,
+  "indicatif": true
+ },
+ "oeuf": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "oeuf de poisson": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "oignon": {
+  "prixKg": 900,
+  "indicatif": true
+ },
+ "olives": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "orange": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "pain": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "pain plat": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "pamplemousse": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "papaye": {
+  "prixKg": 600,
+  "indicatif": true
+ },
+ "pasteque": {
+  "prixKg": 400,
+  "indicatif": true
+ },
+ "patate douce": {
+  "prixKg": 600,
+  "indicatif": true
+ },
+ "patates douces": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "patates douces moyennes": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "pate a tarte": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "pate d'arachide": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "pate de manioc": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "pates": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "pectine": {
+  "prixKg": 15000,
+  "indicatif": true
+ },
+ "persil": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "petits pois": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "pieds": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "piment": {
+  "prixKg": 2500,
+  "indicatif": true
+ },
+ "piment en poudre": {
+  "prixKg": 7000,
+  "indicatif": true
+ },
+ "pintade": {
+  "prixKg": 4500,
+  "indicatif": true
+ },
+ "pistaches": {
+  "prixKg": 15000,
+  "indicatif": true
+ },
+ "plantain": {
+  "prixKg": 650,
+  "indicatif": true
+ },
+ "poireau": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "pois chiches": {
+  "prixKg": 1800,
+  "indicatif": true
+ },
+ "poisson": {
+  "prixKg": 2800,
+  "indicatif": true
+ },
+ "poisson fume": {
+  "prixKg": 4000,
+  "indicatif": true
+ },
+ "poisson noble": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "poivre": {
+  "prixKg": 8000,
+  "indicatif": true
+ },
+ "poivron": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "pomme de terre": {
+  "prixKg": 900,
+  "indicatif": true
+ },
+ "porc": {
+  "prixKg": 4000,
+  "indicatif": true
+ },
+ "poudre d'arachide": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "poulet": {
+  "prixKg": 3000,
+  "indicatif": true
+ },
+ "poulet cuit": {
+  "prixKg": 4000,
+  "indicatif": true
+ },
+ "poulet fermier": {
+  "prixKg": 4500,
+  "indicatif": true
+ },
+ "pulpe de palme": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "queue de boeuf": {
+  "prixKg": 4500,
+  "indicatif": true
+ },
+ "raisins secs": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "rhum": {
+  "prixKg": 10000,
+  "indicatif": true
+ },
+ "riz": {
+  "prixKg": 700,
+  "indicatif": true
+ },
+ "riz cuit": {
+  "prixKg": 500,
+  "indicatif": true
+ },
+ "salade": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "sardines": {
+  "prixKg": 4500,
+  "indicatif": true
+ },
+ "sauce graine au poisson fume": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "sauce soja": {
+  "prixKg": 3500,
+  "indicatif": true
+ },
+ "sauce yaourt": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "sel": {
+  "prixKg": 500,
+  "indicatif": true
+ },
+ "semoule": {
+  "prixKg": 900,
+  "indicatif": true
+ },
+ "sucre": {
+  "prixKg": 900,
+  "indicatif": true
+ },
+ "sucre glace": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "sucre roux": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "sucre vanille": {
+  "prixKg": 15000,
+  "indicatif": true
+ },
+ "tamarin": {
+  "prixKg": 2000,
+  "indicatif": true
+ },
+ "tapioca": {
+  "prixKg": 1500,
+  "indicatif": true
+ },
+ "taro": {
+  "prixKg": 800,
+  "indicatif": true
+ },
+ "thon en boite": {
+  "prixKg": 6500,
+  "indicatif": true
+ },
+ "thon frais": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "thym": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "tomate": {
+  "prixKg": 1000,
+  "indicatif": true
+ },
+ "vanille": {
+  "prixKg": 40000,
+  "indicatif": true
+ },
+ "veau": {
+  "prixKg": 7000,
+  "indicatif": true
+ },
+ "viande fumee": {
+  "prixKg": 5000,
+  "indicatif": true
+ },
+ "vin": {
+  "prixKg": 6000,
+  "indicatif": true
+ },
+ "vinaigre": {
+  "prixKg": 1200,
+  "indicatif": true
+ },
+ "yaourt": {
+  "prixKg": 1500,
+  "indicatif": true
+ }
+}

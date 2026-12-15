@@ -1,9 +1,14 @@
-"""Portage de api/_lib/waitlist.js et de api/fournisseur.js (formulaire fournisseur)."""
+"""Liste d'attente + formulaire fournisseur (PostgreSQL).
+
+Portage de api/_lib/waitlist.js et de api/fournisseur.js. Les fonctions de
+liste d'attente prennent une session SQLAlchemy : elles `flush` via les
+repositories mais ne `commit`ent pas (transaction appartenant à l'endpoint).
+Le formulaire fournisseur n'écrit rien en base : sheet webhook et/ou e-mail.
+"""
 
 from __future__ import annotations
 
 import base64
-import contextlib
 import hashlib
 import json
 import os
@@ -12,12 +17,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
-from app.core.firestore_rest import get_firestore
-from app.core.security import has_module_access
+from app.core.firebase_auth import AuthUser
+from app.repositories.commerce import AllowedEmailRepository, WaitlistRepository
+from app.repositories.users import UserRepository
 
-STAFF_ROLES = ("vendeur", "admin")
 CHANNELS = ["email", "sms", "whatsapp"]
 MAX_BATCH = 15
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -65,59 +71,7 @@ def first_name(name) -> str:
     return one_line(name, 100).split(" ")[0] if name else ""
 
 
-async def _firestore(sa, method, path, fields=None, mask=None, create_only=False):
-    # Compat : on utilise get_firestore
-    db = await get_firestore("core")
-    if method == "GET":
-        return await db.get_document(path)
-    if method == "DELETE":
-        await db.delete_document(path)
-        return None
-    # PATCH/POST/CREATE
-    if fields is None:
-        fields = {}
-    if create_only:
-        # create if not exists: try create via transaction
-        async def work(tx):
-            existing = await tx.get(path)
-            if existing is not None:
-                raise AppError(409, "exists", "DUPLICATE")
-            tx.create(path, fields)
-            return True
-        with contextlib.suppress(AppError):
-            await db.run_transaction(work)
-        return None
-    # update
-    async def _update(tx):
-        tx.update(path, fields)
-
-    await db.run_transaction(_update)
-    return None
-
-
-async def require_staff(request) -> str | None:
-
-    auth_header = request.headers.get("authorization") if hasattr(request, "headers") else None
-    token = None
-    if auth_header and auth_header.lower().startswith("bearer "):
-        token = auth_header[7:].strip()
-    from app.core.firebase_auth import verify_id_token
-
-    user = await verify_id_token(token)
-    if not user or not user.email:
-        return None
-    from app.core.firestore_rest import get_firestore
-
-    db = await get_firestore("core")
-    profile = await db.get_document(f"users/{user.uid}")
-    if not profile or profile.get("role") not in STAFF_ROLES or (profile.get("status") and profile.get("status") != "active"):
-        return None
-    if not has_module_access(profile, ["attente"]):
-        return None
-    return user.uid
-
-
-async def join(req, body, sa) -> dict[str, Any]:
+async def join(session: AsyncSession, body) -> dict[str, Any]:
     # honeypot
     if isinstance(body.get("website"), str) and body["website"].strip():
         return {"ok": True}
@@ -163,45 +117,29 @@ async def join(req, body, sa) -> dict[str, Any]:
         "status": "pending",
         "createdAt": datetime.now(UTC),
     }
-    db = await get_firestore("core")
-    # create if not exists
-    existing = await db.get_document(f"waitlist/{wid}")
-    if existing is None:
-
-        async def _create(tx):
-            tx.create(f"waitlist/{wid}", doc)
-
-        await db.run_transaction(_create)
-    else:
+    repo = WaitlistRepository(session)
+    if await repo.get(wid) is not None:
         return {"ok": True, "already": True}
+    await repo.create_dict(doc, wid)
     return {"ok": True}
 
 
-async def check(body) -> dict[str, Any]:
+async def check(session: AsyncSession, body) -> dict[str, Any]:
     email = one_line(body.get("email"), 120).lower()
     if not EMAIL_RE.fullmatch(email):
         raise AppError(400, "Adresse e-mail invalide.", "INVALID")
     wid = email_key(email)
-    db = await get_firestore("core")
-    allowed = await db.get_document(f"allowedEmails/{wid}")
-    requested = await db.get_document(f"waitlist/{wid}")
+    allowed = await AllowedEmailRepository(session).get(wid)
+    requested = await WaitlistRepository(session).get(wid)
     return {"allowed": allowed is not None, "requested": requested is not None}
 
 
-async def claim(request) -> dict[str, Any]:
-    from app.core.firebase_auth import verify_id_token
-
-    token = None
-    auth_header = request.headers.get("authorization") if hasattr(request, "headers") else None
-    if auth_header and auth_header.lower().startswith("bearer "):
-        token = auth_header[7:].strip()
-    caller = await verify_id_token(token)
+async def claim(session: AsyncSession, caller: AuthUser) -> dict[str, Any]:
     if not caller or not caller.email:
         raise AppError(401, "Connexion requise.", "AUTH")
     wid = email_key(caller.email)
-    db = await get_firestore("core")
-    allowed = await db.get_document(f"allowedEmails/{wid}")
-    profile = await db.get_document(f"users/{caller.uid}")
+    allowed = await AllowedEmailRepository(session).get_dict(wid)
+    profile = await UserRepository(session).get_dict(caller.uid)
     if not allowed or not profile:
         return {"opened": False}
     if profile.get("status") == "suspended":
@@ -210,85 +148,73 @@ async def claim(request) -> dict[str, Any]:
         return {"opened": False}
     if profile.get("whitelisted") is True:
         return {"opened": True}
-    async def _upd_user(tx):
-        tx.update(f"users/{caller.uid}", {
-            "whitelisted": True,
-            "whitelistedAt": datetime.now(UTC),
-            "whitelistedBy": "waitlist",
-        })
-
-    async def _upd_allowed(tx):
-        tx.update(f"allowedEmails/{wid}", {
-            "claimedBy": caller.uid,
-            "claimedAt": datetime.now(UTC),
-        })
-
-    async def _upd_waitlist(tx):
-        tx.update(f"waitlist/{wid}", {
+    now = datetime.now(UTC)
+    await UserRepository(session).update_dict(caller.uid, {
+        "whitelisted": True,
+        "whitelistedAt": now,
+        "whitelistedBy": "waitlist",
+    })
+    await AllowedEmailRepository(session).update_dict(wid, {
+        "claimedBy": caller.uid,
+        "claimedAt": now,
+    })
+    waitlist_repo = WaitlistRepository(session)
+    if await waitlist_repo.get(wid) is not None:
+        await waitlist_repo.update_dict(wid, {
             "status": "joined",
-            "joinedAt": datetime.now(UTC),
+            "joinedAt": now,
         })
-
-    await db.run_transaction(_upd_user)
-    await db.run_transaction(_upd_allowed)
-    await db.run_transaction(_upd_waitlist)
     return {"opened": True}
 
 
-async def approve(ids, staff_uid) -> list[dict[str, Any]]:
+async def approve(session: AsyncSession, ids, staff_uid) -> list[dict[str, Any]]:
     results = []
-    db = await get_firestore("core")
+    waitlist_repo = WaitlistRepository(session)
+    allowed_repo = AllowedEmailRepository(session)
     for wid in ids:
-        entry = await db.get_document(f"waitlist/{wid}")
+        entry = await waitlist_repo.get_dict(wid)
         if not entry:
             results.append({"id": wid, "error": "Demande introuvable."})
             continue
         now = datetime.now(UTC)
-
-        async def create_allowed(tx, wid=wid, entry=entry, now=now, staff_uid=staff_uid):
-            tx.create(f"allowedEmails/{wid}", {
-                "email": entry.get("email"),
-                "approvedAt": now,
-                "approvedBy": staff_uid,
-            })
-
-        async def update_waitlist(tx, wid=wid, now=now, staff_uid=staff_uid):
-            tx.update(f"waitlist/{wid}", {
-                "status": "approved",
-                "approvedAt": now,
-                "approvedBy": staff_uid,
-            })
-
-        await db.run_transaction(create_allowed)
-        await db.run_transaction(update_waitlist)
-        results.append(await notify_entry(entry, wid))
+        # Upsert : ré-approuver une demande déjà autorisée ne doit pas échouer.
+        await allowed_repo.upsert_dict({
+            "id": wid,
+            "email": entry.get("email"),
+            "approvedAt": now,
+            "approvedBy": staff_uid,
+        })
+        await waitlist_repo.update_dict(wid, {
+            "status": "approved",
+            "approvedAt": now,
+            "approvedBy": staff_uid,
+        })
+        results.append(await notify_entry(session, entry, wid))
     return results
 
 
-async def renotify(ids) -> list[dict[str, Any]]:
+async def renotify(session: AsyncSession, ids) -> list[dict[str, Any]]:
     results = []
-    db = await get_firestore("core")
+    waitlist_repo = WaitlistRepository(session)
     for wid in ids:
-        entry = await db.get_document(f"waitlist/{wid}")
+        entry = await waitlist_repo.get_dict(wid)
         if not entry or entry.get("status") == "pending":
             results.append({"id": wid, "error": "Demande non autorisée."})
             continue
-        results.append(await notify_entry(entry, wid))
+        results.append(await notify_entry(session, entry, wid))
     return results
 
 
-async def revoke(ids) -> None:
-    db = await get_firestore("core")
+async def revoke(session: AsyncSession, ids) -> None:
+    allowed_repo = AllowedEmailRepository(session)
+    waitlist_repo = WaitlistRepository(session)
     for wid in ids:
-        await db.delete_document(f"allowedEmails/{wid}")
-
-        async def reset_status(tx, wid=wid):
-            tx.update(f"waitlist/{wid}", {"status": "pending"})
-
-        await db.run_transaction(reset_status)
+        await allowed_repo.delete(wid)
+        if await waitlist_repo.get(wid) is not None:
+            await waitlist_repo.update_dict(wid, {"status": "pending"})
 
 
-async def notify_entry(entry, wid) -> dict[str, Any]:
+async def notify_entry(session: AsyncSession, entry, wid) -> dict[str, Any]:
     msg = _message_text(entry)
     channel_raw = entry.get("channel")
     channel: str = str(channel_raw) if channel_raw in CHANNELS else "email"
@@ -306,12 +232,9 @@ async def notify_entry(entry, wid) -> dict[str, Any]:
         "notifyError": " · ".join(x for x in [email_result.get("error"), (extra or {}).get("error")] if x)[:300],
         "notifiedAt": datetime.now(UTC),
     }
-    db = await get_firestore("core")
-
-    async def _upd(tx):
-        tx.update(f"waitlist/{wid}", update)
-
-    await db.run_transaction(_upd)
+    waitlist_repo = WaitlistRepository(session)
+    if await waitlist_repo.get(wid) is not None:
+        await waitlist_repo.update_dict(wid, update)
     result = {"id": wid, "email": entry.get("email"), **update}
     result.pop("notifiedAt", None)
     return result

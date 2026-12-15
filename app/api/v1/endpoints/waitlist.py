@@ -1,14 +1,25 @@
+"""POST /api/waitlist (actions join/check/claim + équipe) et /api/fournisseur.
+
+PostgreSQL : session injectée, commit en fin de dispatch réussi. L'auth suit
+le schéma historique de cet endpoint : jeton Bearer vérifié à la main
+(`join`/`check`/fournisseur sont publics, `claim` exige un compte, les
+actions équipe exigent le module `attente`).
+"""
+
 from __future__ import annotations
 
 import re
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_session
 from app.core.errors import AppError
+from app.core.firebase_auth import AuthUser, verify_id_token
 from app.core.rate_limit import RateLimiter
-from app.core.security import client_ip
-from app.core.service_account import get_service_account
+from app.core.security import client_ip, has_module_access
+from app.repositories.users import UserRepository
 from app.services.waitlist import (
     MAX_BATCH,
     approve,
@@ -22,77 +33,71 @@ from app.services.waitlist import (
 
 router = APIRouter()
 _limiter = RateLimiter()
+STAFF_ROLES = ("vendeur", "admin")
 
 
-async def _require_staff_uid(request: Request) -> str:
-    from app.core.firebase_auth import verify_id_token
-    from app.core.firestore_rest import get_firestore
-
-    token = None
+async def _bearer_user(request: Request) -> AuthUser | None:
     auth_header = request.headers.get("authorization")
-    if auth_header and auth_header.lower().startswith("bearer "):
-        token = auth_header[7:].strip()
-    user = await verify_id_token(token)
+    token = auth_header[7:].strip() if auth_header and auth_header.lower().startswith("bearer ") else None
+    return await verify_id_token(token)
+
+
+async def _require_staff_uid(request: Request, session: AsyncSession) -> str:
+    user = await _bearer_user(request)
     if not user or not user.email:
         raise AppError(401, "Connexion requise.", "AUTH")
-    db = await get_firestore("core")
-    profile = await db.get_document(f"users/{user.uid}")
-    if not profile or profile.get("role") not in ("vendeur", "admin") or (profile.get("status") and profile.get("status") != "active"):
+    profile = await UserRepository(session).get_dict(user.uid)
+    if not profile or profile.get("role") not in STAFF_ROLES or (profile.get("status") and profile.get("status") != "active"):
         raise AppError(403, "Réservé à l'équipe Yâmarché.", "FORBIDDEN")
-    if not has_module(profile, ["attente"]):
+    if not has_module_access(profile, ["attente"]):
         raise AppError(403, "Module non autorisé.", "FORBIDDEN")
     return user.uid
 
 
-def has_module(profile, modules):
-    from app.core.security import has_module_access
-
-    return has_module_access(profile, modules)
-
-
-async def _dispatch(request: Request, body: dict[str, Any]) -> Any:
+async def _dispatch(request: Request, body: dict[str, Any], session: AsyncSession | None) -> Any:
     action = body.get("action")
     if isinstance(action, str):
-        # waitlist actions
+        if session is None:
+            raise AppError(503, "Base de données non configurée.", "SERVICE_UNAVAILABLE")
         if action == "join":
             if not _limiter.allow(f"waitlist-join:{client_ip(request)}", 6, 600_000):
                 raise AppError(429, "Trop de demandes, réessayez dans quelques minutes.", "RATE")
-            sa = await get_service_account("core")
-            if not sa:
-                raise AppError(503, "Le serveur n'est pas encore configuré (FIREBASE_SERVICE_ACCOUNT).", "SERVICE_UNAVAILABLE")
-            return await join(request, body, sa)
+            result = await join(session, body)
+            await session.commit()
+            return result
         if action == "check":
             if not _limiter.allow(f"waitlist-check:{client_ip(request)}", 30, 600_000):
                 raise AppError(429, "Trop de tentatives, réessayez dans quelques minutes.", "RATE")
-            sa = await get_service_account("core")
-            if not sa:
-                raise AppError(503, "Le serveur n'est pas encore configuré (FIREBASE_SERVICE_ACCOUNT).", "SERVICE_UNAVAILABLE")
-            return await check(body)
+            return await check(session, body)
         if action == "claim":
-            sa = await get_service_account("core")
-            if not sa:
-                raise AppError(503, "Le serveur n'est pas encore configuré (FIREBASE_SERVICE_ACCOUNT).", "SERVICE_UNAVAILABLE")
-            return await claim(request)
+            caller = await _bearer_user(request)
+            if not caller or not caller.email:
+                raise AppError(401, "Connexion requise.", "AUTH")
+            result = await claim(session, caller)
+            await session.commit()
+            return result
         # staff actions
-        staff_uid = await _require_staff_uid(request)
-        sa = await get_service_account("core")
-        if not sa:
-            raise AppError(503, "Le serveur n'est pas encore configuré (FIREBASE_SERVICE_ACCOUNT).", "SERVICE_UNAVAILABLE")
+        staff_uid = await _require_staff_uid(request, session)
         ids = body.get("ids")
         ids = [x for x in (ids if isinstance(ids, list) else []) if isinstance(x, str) and re.fullmatch(r"[a-f0-9]{32}", x)]
         ids = list(dict.fromkeys(ids))[:MAX_BATCH]
         if action == "approve":
             if not ids:
                 raise AppError(400, "Aucune demande sélectionnée.", "INVALID")
-            return {"results": await approve(ids, staff_uid)}
+            results = await approve(session, ids, staff_uid)
+            await session.commit()
+            return {"results": results}
         if action == "notify":
             if not ids:
                 raise AppError(400, "Aucune demande sélectionnée.", "INVALID")
-            return {"results": await renotify(ids)}
+            results = await renotify(session, ids)
+            await session.commit()
+            return {"results": results}
         if action == "revoke":
             if not ids:
                 raise AppError(400, "Aucune demande sélectionnée.", "INVALID")
-            await revoke(ids)
+            await revoke(session, ids)
+            await session.commit()
             return {"ok": True}
         raise AppError(400, "Action inconnue.", "INVALID")
 
@@ -102,16 +107,19 @@ async def _dispatch(request: Request, body: dict[str, Any]) -> Any:
     return await handle_supplier_form(body)
 
 
-@router.post("/waitlist")
-async def waitlist(request: Request) -> Any:
+async def _body(request: Request) -> dict[str, Any]:
     body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
-    body = body if isinstance(body, dict) else {}
-    return await _dispatch(request, body)
+    return body if isinstance(body, dict) else {}
+
+
+@router.post("/waitlist")
+async def waitlist(request: Request, session: AsyncSession = Depends(get_session)) -> Any:
+    return await _dispatch(request, await _body(request), session)
 
 
 @router.post("/fournisseur")
 async def fournisseur(request: Request) -> Any:
-    body = await request.json() if request.headers.get("content-type", "").startswith("application/json") else {}
-    body = body if isinstance(body, dict) else {}
+    # Pas de session : le formulaire fournisseur n'écrit rien en base
+    # (sheet webhook et/ou e-mail), il ne doit pas dépendre de Postgres.
     # honeypot already handled in handle_supplier_form / join
-    return await _dispatch(request, body)
+    return await _dispatch(request, await _body(request), None)

@@ -1,26 +1,28 @@
-"""Gestion des retours : toutes les écritures sont serveur-side.
-
-Les écritures Firestore directes du client sur `returns` et `orders` sont supprimées
-(côté client et côté règles). Le client appelle ces endpoints avec son token Firebase.
-"""
+"""Gestion des retours : toutes les écritures sont serveur-side (PostgreSQL)."""
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.firebase_auth import AuthUser
-from app.core.firestore_rest import ServerTimestamp, get_firestore
 from app.core.rate_limit import RateLimiter
-from app.core.security import current_user, get_user_doc, has_module_access
+from app.core.security import current_user, has_module_access
+from app.repositories.commerce import OrderRepository, ReturnRepository
+from app.repositories.users import UserRepository
 from app.services.notify import create_notification
 
 router = APIRouter()
 _limiter = RateLimiter()
+logger = logging.getLogger("yamarche.returns")
 
 RETURN_WINDOW_HOURS = 24
 DETAILS_MAX = 1000
@@ -58,17 +60,28 @@ def _pickup_fee(order: dict[str, Any]) -> int:
     return max(0, round(float(order.get("deliveryFee") or 0)))
 
 
+def _parse_dt(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    return None
+
+
 def _delivered_ms(order: dict[str, Any]) -> int:
-    delivered_at = order.get("deliveredAt")
-    if isinstance(delivered_at, datetime):
+    delivered_at = _parse_dt(order.get("deliveredAt"))
+    if delivered_at is not None:
         return int(delivered_at.timestamp() * 1000)
     history = order.get("statusHistory")
     if isinstance(history, list):
         for entry in reversed(history):
             if isinstance(entry, dict) and entry.get("status") == "delivered" and isinstance(entry.get("at"), (int, float)):
                 return int(entry["at"])
-    updated = order.get("statusUpdatedAt")
-    if isinstance(updated, datetime):
+    updated = _parse_dt(order.get("statusUpdatedAt"))
+    if updated is not None:
         return int(updated.timestamp() * 1000)
     return 0
 
@@ -92,6 +105,7 @@ def _eligibility(order: dict[str, Any] | None, existing: dict[str, Any] | None) 
             left = RETURN_WINDOW_HOURS - (datetime.now(UTC).timestamp() * 1000 - at) / 3_600_000
             if left <= 0:
                 return False, f"Le délai de {RETURN_WINDOW_HOURS} h après la livraison est dépassé. Contactez le support."
+            return True, ""
     return True, ""
 
 
@@ -149,8 +163,8 @@ def _return_items(order: dict[str, Any], picked: Any) -> list[dict[str, Any]]:
     return out
 
 
-async def _require_staff(user: AuthUser, modules: list[str]) -> tuple[dict[str, Any], str]:
-    user_doc = await get_user_doc(user.uid)
+async def _require_staff(session: AsyncSession, user: AuthUser, modules: list[str]) -> tuple[dict[str, Any], str]:
+    user_doc = await UserRepository(session).get_dict(user.uid)
     if (
         not user_doc
         or user_doc.get("status") != "active"
@@ -164,30 +178,40 @@ async def _require_staff(user: AuthUser, modules: list[str]) -> tuple[dict[str, 
 async def _notify_client(ret: dict[str, Any], title: str, desc: str, created_by: str) -> None:
     if not _is_real_uid(ret.get("userId")):
         return
-    await create_notification(
-        audience="users",
-        recipients=[str(ret["userId"])],
-        ntype="order",
-        title=title,
-        desc=desc,
-        created_by=created_by,
-        meta={"orderId": ret.get("orderId")},
-    )
+    try:
+        await create_notification(
+            audience="users",
+            recipients=[str(ret["userId"])],
+            ntype="order",
+            title=title,
+            desc=desc,
+            created_by=created_by,
+            meta={"orderId": ret.get("orderId")},
+        )
+    except Exception as exc:
+        logger.warning("notification retour client échouée : %s", exc)
 
 
 async def _notify_staff_return(title: str, desc: str, order_id: str, created_by: str) -> None:
-    await create_notification(
-        audience="staff",
-        ntype="return",
-        title=title,
-        desc=desc,
-        created_by=created_by,
-        meta={"orderId": order_id},
-    )
+    try:
+        await create_notification(
+            audience="staff",
+            ntype="return",
+            title=title,
+            desc=desc,
+            created_by=created_by,
+            meta={"orderId": order_id},
+        )
+    except Exception as exc:
+        logger.warning("notification retour staff échouée : %s", exc)
 
 
 @router.post("/returns")
-async def request_return(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def request_return(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     if not _limiter.allow(f"returns:{user.uid}", 10, 60_000):
         raise AppError(429, "Trop de demandes, réessayez dans une minute.", "RATE")
     body = await request.json()
@@ -198,8 +222,10 @@ async def request_return(request: Request, user: AuthUser = Depends(current_user
     if not isinstance(order_id, str) or not ID_RE.fullmatch(order_id):
         raise AppError(400, "Commande invalide.", "BAD_REQUEST")
 
-    db = await get_firestore("core")
-    user_doc = await get_user_doc(user.uid)
+    users = UserRepository(session)
+    orders = OrderRepository(session)
+    returns = ReturnRepository(session)
+    user_doc = await users.get_dict(user.uid)
     if (
         not user_doc
         or user_doc.get("status") != "active"
@@ -207,10 +233,10 @@ async def request_return(request: Request, user: AuthUser = Depends(current_user
     ):
         raise AppError(403, "Compte non autorisé à demander un retour.", "FORBIDDEN")
 
-    order = await db.get_document(f"orders/{order_id}")
+    order = await orders.get_dict(order_id)
     if order and order.get("userId") != user.uid:
         raise AppError(403, "Commande non autorisée.", "FORBIDDEN")
-    existing = await db.get_document(f"returns/{order_id}")
+    existing = await returns.get_dict(order_id)
     ok, reason = _eligibility(order, existing)
     if not ok or order is None:
         raise AppError(400, reason or "Commande invalide.", "INVALID")
@@ -238,6 +264,7 @@ async def request_return(request: Request, user: AuthUser = Depends(current_user
                     )
 
     customer_name = str(user_doc.get("legalName") or user_doc.get("displayName") or "Client")[:120]
+    now = datetime.now(UTC)
     payload: dict[str, Any] = {
         "orderId": order_id,
         "userId": user.uid,
@@ -251,19 +278,20 @@ async def request_return(request: Request, user: AuthUser = Depends(current_user
         "reason": reason_text,
         "details": _clip(body.get("details"), DETAILS_MAX),
         "status": REQUESTED,
-        "createdAt": ServerTimestamp(),
-        "updatedAt": ServerTimestamp(),
+        "createdAt": now,
+        "updatedAt": now,
     }
     if files:
         payload["attachments"] = files
 
-    async def work(tx):
-        fresh = await tx.get(f"returns/{order_id}")
-        if fresh is not None:
+    try:
+        if await returns.get(order_id) is not None:
             raise AppError(409, "Une demande existe déjà pour cette commande.", "DUPLICATE")
-        tx.create(f"returns/{order_id}", payload)
-
-    await db.run_transaction(work)
+        await returns.create_dict(payload, order_id)
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise AppError(409, "Une demande existe déjà pour cette commande.", "DUPLICATE") from exc
 
     await _notify_staff_return(
         "Nouvelle demande de retour",
@@ -275,7 +303,12 @@ async def request_return(request: Request, user: AuthUser = Depends(current_user
 
 
 @router.patch("/returns/{return_id}")
-async def update_return(request: Request, return_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_return(
+    request: Request,
+    return_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     if not _limiter.allow(f"returns-action:{user.uid}", 60, 60_000):
         raise AppError(429, "Trop de tentatives, réessayez dans une minute.", "RATE")
     if not ID_RE.fullmatch(return_id):
@@ -285,14 +318,16 @@ async def update_return(request: Request, return_id: str, user: AuthUser = Depen
         raise AppError(400, "Requête invalide.", "INVALID")
     action = body.get("action")
 
-    db = await get_firestore("core")
-    ret = await db.get_document(f"returns/{return_id}")
+    returns = ReturnRepository(session)
+    orders = OrderRepository(session)
+    ret = await returns.get_dict(return_id)
     if ret is None:
         raise AppError(404, "Demande introuvable.", "NOT_FOUND")
 
+    by = user.uid
     staff_actions = {"review", "pickup", "received", "refund"}
     if action in staff_actions:
-        _, by = await _require_staff(user, ["retours", "commandes"])
+        _, by = await _require_staff(session, user, ["retours", "commandes"])
     elif ret.get("userId") != user.uid:
         raise AppError(403, "Action non autorisée.", "FORBIDDEN")
 
@@ -300,6 +335,7 @@ async def update_return(request: Request, return_id: str, user: AuthUser = Depen
     patch: dict[str, Any] = {"updatedAt": now}
     client_title = ""
     client_desc = ""
+    staff_title: tuple[str, str] | None = None
 
     if action == "review":
         if ret.get("status") != REQUESTED:
@@ -358,12 +394,10 @@ async def update_return(request: Request, return_id: str, user: AuthUser = Depen
         patch["clientRespondedAt"] = now
         if accept:
             patch["pickupFeeCharged"] = float(ret.get("pickupFee") or 0)
-        await _notify_staff_return(
+        staff_title = (
             "Frais de récupération acceptés" if accept else "Retour retiré par le client",
             f"{ret.get('customerName') or 'Un client'} · commande #{_short(ret.get('orderId'))}"
             + (" · envoyer un livreur" if accept else ""),
-            str(ret.get("orderId") or return_id),
-            user.uid,
         )
 
     elif action == "cancel":
@@ -417,30 +451,28 @@ async def update_return(request: Request, return_id: str, user: AuthUser = Depen
         if not ID_RE.fullmatch(order_id):
             raise AppError(400, "Commande associée invalide.", "INVALID")
 
-        async def work(tx):
-            tx.update(
-                f"returns/{return_id}",
-                {
-                    "status": REFUNDED,
-                    "refundNet": amount,
-                    "refundPaidAt": now,
-                    "refundPaidBy": by,
-                    "updatedAt": now,
-                    **extra,
-                },
-            )
-            order_patch: dict[str, Any] = {
-                "refundAmount": amount,
+        await returns.update_dict(
+            return_id,
+            {
+                "status": REFUNDED,
+                "refundNet": amount,
                 "refundPaidAt": now,
                 "refundPaidBy": by,
-                "returnStatus": REFUNDED,
+                "updatedAt": now,
                 **extra,
-            }
-            if full:
-                order_patch["paymentStatus"] = "refunded"
-            tx.update(f"orders/{order_id}", order_patch)
-
-        await db.run_transaction(work)
+            },
+        )
+        order_patch: dict[str, Any] = {
+            "refundAmount": amount,
+            "refundPaidAt": now,
+            "refundPaidBy": by,
+            "returnStatus": REFUNDED,
+            **extra,
+        }
+        if full:
+            order_patch["paymentStatus"] = "refunded"
+        await orders.update_dict(order_id, order_patch)
+        await session.commit()
         if _is_real_uid(ret.get("userId")):
             suffix = f" (frais de récupération de {_money(fee)} déduits)" if fee > 0 else ""
             await _notify_client(
@@ -454,7 +486,15 @@ async def update_return(request: Request, return_id: str, user: AuthUser = Depen
     else:
         raise AppError(400, "Action inconnue.", "INVALID")
 
-    await db.run_transaction(lambda tx: tx.update(f"returns/{return_id}", patch))
+    await returns.update_dict(return_id, patch)
+    await session.commit()
+    if staff_title:
+        await _notify_staff_return(
+            staff_title[0],
+            staff_title[1],
+            str(ret.get("orderId") or return_id),
+            user.uid,
+        )
     if client_title:
         await _notify_client(ret, client_title, client_desc, by)
     return {"ok": True, "status": patch["status"]}

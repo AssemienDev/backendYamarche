@@ -1,17 +1,20 @@
 from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
-    auth,
     cart_reminder,
     catalog,
     cloudinary,
+    community,
     delivery,
     health,
+    me,
+    menu,
     notifications,
     order_status,
     orders,
     payments,
     push,
+    reads,
     returns,
     share,
     users,
@@ -23,7 +26,10 @@ api_router = APIRouter()
 # Endpoints à ajouter au fur et à mesure des phases de migration :
 # waitlist, suppliers, menu.
 api_router.include_router(health.router)
-api_router.include_router(auth.router)
+api_router.include_router(me.router)
+api_router.include_router(reads.router)
+api_router.include_router(community.router)
+api_router.include_router(menu.router)
 api_router.include_router(catalog.router)
 api_router.include_router(orders.router)
 api_router.include_router(order_status.router)

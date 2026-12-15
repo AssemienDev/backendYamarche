@@ -1,8 +1,9 @@
-"""Écritures du catalogue et des réglages, côté serveur.
+"""Écritures du catalogue et des réglages, côté serveur (PostgreSQL/Neon).
 
 Remplace les `addDoc/updateDoc/deleteDoc/setDoc/runTransaction` du front sur
 products, productCosts, categories, suppliers, couriers, banners, promoCodes et
-settings. Ainsi les règles Firestore peuvent interdire toute écriture client.
+settings. Toutes les écritures passent par les repositories SQLAlchemy dans la
+session de la requête (commitée en fin d'opération).
 """
 
 from __future__ import annotations
@@ -13,12 +14,24 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.firebase_auth import AuthUser
-from app.core.firestore_rest import ServerTimestamp, get_firestore
 from app.core.rate_limit import RateLimiter
-from app.core.security import current_user, get_user_doc, has_module_access
+from app.core.security import current_user, has_module_access
+from app.repositories.catalog import (
+    BannerRepository,
+    CategoryRepository,
+    CourierRepository,
+    ProductCostRepository,
+    ProductRepository,
+    PromoCodeRepository,
+    SupplierRepository,
+)
+from app.repositories.commerce import SettingsRepository
+from app.repositories.users import UserRepository
 
 router = APIRouter()
 _limiter = RateLimiter()
@@ -69,8 +82,8 @@ def _pick(body: dict[str, Any], fields: set[str]) -> dict[str, Any]:
     return {key: value for key, value in body.items() if key in fields}
 
 
-async def _require(user: AuthUser, modules: list[str]) -> None:
-    doc = await get_user_doc(user.uid)
+async def _require(session: AsyncSession, user: AuthUser, modules: list[str]) -> None:
+    doc = await UserRepository(session).get_dict(user.uid)
     if not doc or doc.get("status") != "active" or doc.get("role") not in ("vendeur", "admin"):
         raise AppError(403, "Réservé à l’équipe Yâmarché.", "FORBIDDEN")
     if not has_module_access(doc, modules):
@@ -163,39 +176,44 @@ def _product_patch(body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
         patch.setdefault("active", True)
         patch.setdefault("status", "approved")
         patch.setdefault("salesCount", 0)
-        patch["createdAt"] = ServerTimestamp()
+        patch["createdAt"] = datetime.now(UTC)
     return patch
 
 
 @router.post("/catalog/products")
-async def create_product(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def create_product(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "products")
-    await _require(user, ["produits"])
+    await _require(session, user, ["produits"])
     body = await _json(request)
     now = datetime.now(UTC)
     patch = _product_patch(body, creating=True)
     if not patch.get("name") or patch.get("price") is None and not patch.get("sizes"):
         raise AppError(400, "Nom et prix requis.", "INVALID")
     product_id = secrets.token_hex(10)
-    db = await get_firestore("core")
-
-    async def work(tx):
-        tx.create(f"products/{product_id}", patch)
-        tx.create(f"productCosts/{product_id}", _cost_doc(body, now))
-
-    await db.run_transaction(work)
+    await ProductRepository(session).create_dict(patch, product_id)
+    await ProductCostRepository(session).upsert_cost(product_id, _cost_doc(body, now))
+    await session.commit()
     return {"ok": True, "id": product_id}
 
 
 @router.patch("/catalog/products/{product_id}")
-async def update_product(request: Request, product_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_product(
+    request: Request,
+    product_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "products")
-    await _require(user, ["produits"])
+    await _require(session, user, ["produits"])
     if not ID_RE.fullmatch(product_id):
         raise AppError(400, "Produit invalide.", "BAD_REQUEST")
     body = await _json(request)
-    db = await get_firestore("core")
-    existing = await db.get_document(f"products/{product_id}")
+    products = ProductRepository(session)
+    existing = await products.get_dict(product_id)
     if existing is None:
         raise AppError(404, "Produit introuvable.", "NOT_FOUND")
 
@@ -209,117 +227,124 @@ async def update_product(request: Request, product_id: str, user: AuthUser = Dep
             if size["id"] in preserve_ids and size["id"] in previous:
                 size["stock"] = previous[size["id"]].get("stock")
     now = datetime.now(UTC)
-
-    async def work(tx):
-        tx.update(f"products/{product_id}", patch)
-        cost_ref = f"productCosts/{product_id}"
-        current = await tx.get(cost_ref)
-        cost = _cost_doc(body, now)
-        if current is None:
-            tx.create(cost_ref, cost)
-        else:
-            tx.update(cost_ref, cost)
-
-    await db.run_transaction(work)
+    await products.update_dict(product_id, patch)
+    await ProductCostRepository(session).upsert_cost(product_id, _cost_doc(body, now))
+    await session.commit()
     return {"ok": True, "id": product_id}
 
 
 @router.post("/catalog/products/bulk")
-async def bulk_products(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def bulk_products(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "bulk")
     body = await _json(request)
     action = body.get("action")
     modules = ["categories"] if action == "set-category" else ["fournisseurs"] if action == "set-origin-city" else []
     if not modules:
         raise AppError(400, "Action inconnue.", "INVALID")
-    await _require(user, modules)
+    await _require(session, user, modules)
     ids = body.get("ids")
     if not isinstance(ids, list) or len(ids) > 500:
         raise AppError(400, "Liste de produits invalide.", "INVALID")
     field, maximum = ("category", 80) if action == "set-category" else ("originCity", 80)
     value = _text(body.get("value"), field, maximum, minimum=1, required=True)
     clean_ids = [str(i) for i in ids if isinstance(i, str) and ID_RE.fullmatch(i)][:500]
-    db = await get_firestore("core")
-
-    async def work(tx):
-        for pid in clean_ids:
-            tx.update(f"products/{pid}", {field: value})
-
-    await db.run_transaction(work)
-    return {"ok": True, "updated": len(clean_ids)}
+    products = ProductRepository(session)
+    updated = 0
+    for pid in clean_ids:
+        if await products.get(pid) is not None:
+            await products.update_dict(pid, {field: value})
+            updated += 1
+    await session.commit()
+    return {"ok": True, "updated": updated}
 
 
 @router.delete("/catalog/products/{product_id}")
-async def delete_product(product_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def delete_product(
+    product_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "products")
-    await _require(user, ["produits"])
+    await _require(session, user, ["produits"])
     if not ID_RE.fullmatch(product_id):
         raise AppError(400, "Produit invalide.", "BAD_REQUEST")
-    db = await get_firestore("core")
-    await db.delete_document(f"products/{product_id}")
-    await db.delete_document(f"productCosts/{product_id}")
+    await ProductCostRepository(session).delete(product_id)
+    await ProductRepository(session).delete(product_id)
+    await session.commit()
     return {"ok": True}
 
 
 @router.post("/catalog/categories")
-async def create_category(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def create_category(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "categories")
-    await _require(user, ["categories"])
+    await _require(session, user, ["categories"])
     body = await _json(request)
-    name = _text(body.get("name"), "name", 80, minimum=2, required=True)
+    name = _text(body.get("name"), "name", 80, minimum=2, required=True) or ""
     image = _text(body.get("cloudinaryId"), "cloudinaryId", 200)
-    db = await get_firestore("core")
-    existing = await db.query_where_equals("categories", "name", name, limit=1)
-    if existing:
+    categories = CategoryRepository(session)
+    if await categories.get_by_name(name) is not None:
         raise AppError(409, "Cette catégorie existe déjà.", "DUPLICATE")
     category_id = secrets.token_hex(10)
-
-    async def work(tx):
-        tx.create(f"categories/{category_id}", {"name": name, "cloudinaryId": image or "", "createdAt": ServerTimestamp()})
-
-    await db.run_transaction(work)
+    await categories.create_dict(
+        {"name": name, "cloudinaryId": image or "", "createdAt": datetime.now(UTC)}, category_id
+    )
+    await session.commit()
     return {"ok": True, "id": category_id}
 
 
 @router.patch("/catalog/categories/{category_id}")
-async def update_category(request: Request, category_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_category(
+    request: Request,
+    category_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "categories")
-    await _require(user, ["categories"])
+    await _require(session, user, ["categories"])
     if not ID_RE.fullmatch(category_id):
         raise AppError(400, "Catégorie invalide.", "BAD_REQUEST")
     body = await _json(request)
-    name = _text(body.get("name"), "name", 80, minimum=2, required=True)
+    name = _text(body.get("name"), "name", 80, minimum=2, required=True) or ""
     image = _text(body.get("cloudinaryId"), "cloudinaryId", 200)
-    db = await get_firestore("core")
-    current = await db.get_document(f"categories/{category_id}")
+    categories = CategoryRepository(session)
+    current = await categories.get_dict(category_id)
     if current is None:
         raise AppError(404, "Catégorie introuvable.", "NOT_FOUND")
-
-    async def work(tx):
-        tx.update(f"categories/{category_id}", {"name": name, "cloudinaryId": image or ""})
-        if current.get("name") != name:
-            products = await db.query_where_equals("products", "category", current.get("name"), limit=500)
-            for product in products:
-                tx.update(f"products/{product['id']}", {"category": name})
-
-    await db.run_transaction(work)
+    await categories.update_dict(category_id, {"name": name, "cloudinaryId": image or ""})
+    if current.get("name") != name:
+        products = ProductRepository(session)
+        for product in await products.list_where(limit=500, category=current.get("name")):
+            await products.update_dict(product.id, {"category": name})
+    await session.commit()
     return {"ok": True, "id": category_id}
 
 
 @router.delete("/catalog/categories/{category_id}")
-async def delete_category(category_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def delete_category(
+    category_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "categories")
-    await _require(user, ["categories"])
+    await _require(session, user, ["categories"])
     if not ID_RE.fullmatch(category_id):
         raise AppError(400, "Catégorie invalide.", "BAD_REQUEST")
-    db = await get_firestore("core")
-    current = await db.get_document(f"categories/{category_id}")
+    categories = CategoryRepository(session)
+    current = await categories.get_dict(category_id)
     if current is None:
         raise AppError(404, "Catégorie introuvable.", "NOT_FOUND")
-    products = await db.query_where_equals("products", "category", current.get("name"), limit=1)
-    if products:
+    if await ProductRepository(session).list_where(limit=1, category=current.get("name")):
         raise AppError(409, "Déplacez les produits de cette catégorie avant de la supprimer.", "IN_USE")
-    await db.delete_document(f"categories/{category_id}")
+    await categories.delete(category_id)
+    await session.commit()
     return {"ok": True}
 
 
@@ -334,68 +359,70 @@ def _supplier_patch(body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
         "place": _text(raw.get("place"), "place", 160) or "",
     }
     for field in ("lat", "lng"):
-        value = _num(raw.get(field), field, -180, 180)
-        patch[field] = value
+        patch[field] = _num(raw.get(field), field, -180, 180)
     if creating:
         patch["active"] = True
-        patch["createdAt"] = ServerTimestamp()
+        patch["createdAt"] = datetime.now(UTC)
     return patch
 
 
 @router.post("/catalog/suppliers")
-async def create_supplier(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def create_supplier(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "suppliers")
-    await _require(user, ["fournisseurs"])
-    body = await _json(request)
-    patch = _supplier_patch(body, creating=True)
-    db = await get_firestore("core")
-    same = await db.query_where_equals("suppliers", "name", patch["name"], limit=1)
-    if same:
+    await _require(session, user, ["fournisseurs"])
+    patch = _supplier_patch(await _json(request), creating=True)
+    suppliers = SupplierRepository(session)
+    if await suppliers.get_by_name(patch["name"]) is not None:
         raise AppError(409, "Ce fournisseur existe déjà.", "DUPLICATE")
     sid = secrets.token_hex(10)
-
-    async def work(tx):
-        tx.create(f"suppliers/{sid}", patch)
-
-    await db.run_transaction(work)
+    await suppliers.create_dict(patch, sid)
+    await session.commit()
     return {"ok": True, "id": sid}
 
 
 @router.patch("/catalog/suppliers/{supplier_id}")
-async def update_supplier(request: Request, supplier_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_supplier(
+    request: Request,
+    supplier_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "suppliers")
-    await _require(user, ["fournisseurs"])
+    await _require(session, user, ["fournisseurs"])
     if not ID_RE.fullmatch(supplier_id):
         raise AppError(400, "Fournisseur invalide.", "BAD_REQUEST")
-    body = await _json(request)
-    patch = _supplier_patch(body, creating=False)
-    db = await get_firestore("core")
-    current = await db.get_document(f"suppliers/{supplier_id}")
+    patch = _supplier_patch(await _json(request), creating=False)
+    suppliers = SupplierRepository(session)
+    current = await suppliers.get_dict(supplier_id)
     if current is None:
         raise AppError(404, "Fournisseur introuvable.", "NOT_FOUND")
-
-    async def work(tx):
-        tx.update(f"suppliers/{supplier_id}", patch)
-        if patch["city"] != (current.get("city") or ""):
-            products = await db.query_where_equals("products", "supplierId", supplier_id, limit=500)
-            for product in products:
-                tx.update(f"products/{product['id']}", {"originCity": patch["city"]})
-
-    await db.run_transaction(work)
+    await suppliers.update_dict(supplier_id, patch)
+    if patch["city"] != (current.get("city") or ""):
+        products = ProductRepository(session)
+        for product in await products.list_where(limit=500, supplier_id=supplier_id):
+            await products.update_dict(product.id, {"originCity": patch["city"]})
+    await session.commit()
     return {"ok": True, "id": supplier_id}
 
 
 @router.delete("/catalog/suppliers/{supplier_id}")
-async def delete_supplier(supplier_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def delete_supplier(
+    supplier_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "suppliers")
-    await _require(user, ["fournisseurs"])
+    await _require(session, user, ["fournisseurs"])
     if not ID_RE.fullmatch(supplier_id):
         raise AppError(400, "Fournisseur invalide.", "BAD_REQUEST")
-    db = await get_firestore("core")
-    products = await db.query_where_equals("products", "supplierId", supplier_id, limit=1)
-    if products:
+    if await ProductRepository(session).list_where(limit=1, supplier_id=supplier_id):
         raise AppError(409, "Changez le fournisseur de ses produits avant de le supprimer.", "IN_USE")
-    await db.delete_document(f"suppliers/{supplier_id}")
+    await SupplierRepository(session).delete(supplier_id)
+    await session.commit()
     return {"ok": True}
 
 
@@ -408,45 +435,57 @@ def _courier_patch(body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
         patch["active"] = body["active"] is True
     if creating:
         patch.setdefault("active", True)
-        patch["createdAt"] = ServerTimestamp()
+        patch["createdAt"] = datetime.now(UTC)
     return patch
 
 
 @router.post("/catalog/couriers")
-async def create_courier(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def create_courier(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "couriers")
-    await _require(user, ["livraisons"])
+    await _require(session, user, ["livraisons"])
     patch = _courier_patch(await _json(request), creating=True)
     cid = secrets.token_hex(10)
-    db = await get_firestore("core")
-    async def work(tx):
-        tx.create(f"couriers/{cid}", patch)
-    await db.run_transaction(work)
+    await CourierRepository(session).create_dict(patch, cid)
+    await session.commit()
     return {"ok": True, "id": cid}
 
 
 @router.patch("/catalog/couriers/{courier_id}")
-async def update_courier(request: Request, courier_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_courier(
+    request: Request,
+    courier_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "couriers")
-    await _require(user, ["livraisons"])
+    await _require(session, user, ["livraisons"])
     if not ID_RE.fullmatch(courier_id):
         raise AppError(400, "Livreur invalide.", "BAD_REQUEST")
     patch = _courier_patch(await _json(request), creating=False)
-    db = await get_firestore("core")
-    async def work(tx):
-        tx.update(f"couriers/{courier_id}", patch)
-    await db.run_transaction(work)
+    couriers = CourierRepository(session)
+    if await couriers.get(courier_id) is None:
+        raise AppError(404, "Livreur introuvable.", "NOT_FOUND")
+    await couriers.update_dict(courier_id, patch)
+    await session.commit()
     return {"ok": True, "id": courier_id}
 
 
 @router.delete("/catalog/couriers/{courier_id}")
-async def delete_courier(courier_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def delete_courier(
+    courier_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "couriers")
-    await _require(user, ["livraisons"])
+    await _require(session, user, ["livraisons"])
     if not ID_RE.fullmatch(courier_id):
         raise AppError(400, "Livreur invalide.", "BAD_REQUEST")
-    db = await get_firestore("core")
-    await db.delete_document(f"couriers/{courier_id}")
+    await CourierRepository(session).delete(courier_id)
+    await session.commit()
     return {"ok": True}
 
 
@@ -473,67 +512,80 @@ def _banner_patch(body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
         patch["order"] = _num(raw["order"], "order", -100000, 100000)
     if creating:
         patch.setdefault("active", True)
-        patch["createdAt"] = ServerTimestamp()
+        patch["createdAt"] = datetime.now(UTC)
     return patch
 
 
 @router.post("/catalog/banners")
-async def create_banner(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def create_banner(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "banners")
-    await _require(user, ["bannieres"])
-    body = await _json(request)
-    patch = _banner_patch(body, creating=True)
+    await _require(session, user, ["bannieres"])
+    patch = _banner_patch(await _json(request), creating=True)
     if not patch.get("cloudinaryId"):
         raise AppError(400, "Image requise.", "INVALID")
     bid = secrets.token_hex(10)
-    db = await get_firestore("core")
-    async def work(tx):
-        tx.create(f"banners/{bid}", patch)
-    await db.run_transaction(work)
+    await BannerRepository(session).create_dict(patch, bid)
+    await session.commit()
     return {"ok": True, "id": bid}
 
 
 @router.patch("/catalog/banners/{banner_id}")
-async def update_banner(request: Request, banner_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_banner(
+    request: Request,
+    banner_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "banners")
-    await _require(user, ["bannieres"])
+    await _require(session, user, ["bannieres"])
     if not ID_RE.fullmatch(banner_id):
         raise AppError(400, "Bannière invalide.", "BAD_REQUEST")
     patch = _banner_patch(await _json(request), creating=False)
-    db = await get_firestore("core")
-    async def work(tx):
-        tx.update(f"banners/{banner_id}", patch)
-    await db.run_transaction(work)
+    banners = BannerRepository(session)
+    if await banners.get(banner_id) is None:
+        raise AppError(404, "Bannière introuvable.", "NOT_FOUND")
+    await banners.update_dict(banner_id, patch)
+    await session.commit()
     return {"ok": True, "id": banner_id}
 
 
 @router.post("/catalog/banners/reorder")
-async def reorder_banners(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def reorder_banners(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "banners")
-    await _require(user, ["bannieres"])
+    await _require(session, user, ["bannieres"])
     body = await _json(request)
     ids = body.get("ids")
     if not isinstance(ids, list) or len(ids) > 100:
         raise AppError(400, "Liste invalide.", "INVALID")
     clean = [str(i) for i in ids if isinstance(i, str) and ID_RE.fullmatch(i)]
-    db = await get_firestore("core")
-
-    async def work(tx):
-        for index, bid in enumerate(clean):
-            tx.update(f"banners/{bid}", {"order": index})
-
-    await db.run_transaction(work)
+    banners = BannerRepository(session)
+    for index, bid in enumerate(clean):
+        if await banners.get(bid) is not None:
+            await banners.update_dict(bid, {"order": index})
+    await session.commit()
     return {"ok": True}
 
 
 @router.delete("/catalog/banners/{banner_id}")
-async def delete_banner(banner_id: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def delete_banner(
+    banner_id: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "banners")
-    await _require(user, ["bannieres"])
+    await _require(session, user, ["bannieres"])
     if not ID_RE.fullmatch(banner_id):
         raise AppError(400, "Bannière invalide.", "BAD_REQUEST")
-    db = await get_firestore("core")
-    await db.delete_document(f"banners/{banner_id}")
+    await BannerRepository(session).delete(banner_id)
+    await session.commit()
     return {"ok": True}
 
 
@@ -573,14 +625,18 @@ def _promo_patch(body: dict[str, Any], *, creating: bool) -> dict[str, Any]:
                 raise AppError(400, "Date d'expiration invalide.", "INVALID") from exc
     if creating:
         patch.setdefault("active", True)
-        patch["createdAt"] = ServerTimestamp()
+        patch["createdAt"] = datetime.now(UTC)
     return patch
 
 
 @router.post("/catalog/promos")
-async def create_promo(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def create_promo(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "promos")
-    await _require(user, ["promos"])
+    await _require(session, user, ["promos"])
     body = await _json(request)
     code = _text(body.get("code"), "code", 40, minimum=3) or ""
     code = code.upper()
@@ -588,52 +644,62 @@ async def create_promo(request: Request, user: AuthUser = Depends(current_user))
         raise AppError(400, "Code invalide.", "INVALID")
     patch = _promo_patch(body, creating=True)
     patch["createdBy"] = user.uid
-    db = await get_firestore("core")
-    existing = await db.get_document(f"promoCodes/{code}")
-    if existing is not None:
+    promos = PromoCodeRepository(session)
+    if await promos.get(code) is not None:
         raise AppError(409, "Ce code existe déjà.", "DUPLICATE")
-
-    async def work(tx):
-        tx.create(f"promoCodes/{code}", patch)
-
-    await db.run_transaction(work)
+    await promos.create_dict(patch, code)
+    await session.commit()
     return {"ok": True, "id": code}
 
 
 @router.patch("/catalog/promos/{code}")
-async def update_promo(request: Request, code: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_promo(
+    request: Request,
+    code: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "promos")
-    await _require(user, ["promos"])
+    await _require(session, user, ["promos"])
     if not CODE_RE.fullmatch(code):
         raise AppError(400, "Code invalide.", "BAD_REQUEST")
     patch = _promo_patch(await _json(request), creating=False)
-    db = await get_firestore("core")
-    async def work(tx):
-        tx.update(f"promoCodes/{code}", patch)
-    await db.run_transaction(work)
+    promos = PromoCodeRepository(session)
+    if await promos.get(code) is None:
+        raise AppError(404, "Code introuvable.", "NOT_FOUND")
+    await promos.update_dict(code, patch)
+    await session.commit()
     return {"ok": True, "id": code}
 
 
 @router.delete("/catalog/promos/{code}")
-async def delete_promo(code: str, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def delete_promo(
+    code: str,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "promos")
-    await _require(user, ["promos"])
+    await _require(session, user, ["promos"])
     if not CODE_RE.fullmatch(code):
         raise AppError(400, "Code invalide.", "BAD_REQUEST")
-    db = await get_firestore("core")
-    await db.delete_document(f"promoCodes/{code}")
+    await PromoCodeRepository(session).delete(code)
+    await session.commit()
     return {"ok": True}
 
 
 @router.patch("/catalog/settings")
-async def update_settings(request: Request, user: AuthUser = Depends(current_user)) -> dict[str, Any]:
+async def update_settings(
+    request: Request,
+    user: AuthUser = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+) -> dict[str, Any]:
     await _rate(user, "settings")
     body = await _json(request)
     section = body.get("section")
     modules = ["paiement"] if section == "payment" else ["promos"] if section == "referral" else []
     if not modules:
         raise AppError(400, "Section inconnue.", "INVALID")
-    await _require(user, modules)
+    await _require(session, user, modules)
     values = body.get("values")
     if not isinstance(values, dict):
         raise AppError(400, "Valeurs invalides.", "INVALID")
@@ -670,10 +736,6 @@ async def update_settings(request: Request, user: AuthUser = Depends(current_use
             }
         }
 
-    db = await get_firestore("core")
-
-    async def work(tx):
-        tx.update("settings/app", patch)
-
-    await db.run_transaction(work)
+    await SettingsRepository(session).merge_data(patch)
+    await session.commit()
     return {"ok": True}
