@@ -248,7 +248,7 @@ def _recipe_payload(body: dict[str, Any]) -> dict[str, Any]:
 @router.get("/recipes")
 async def list_recipes(
     request: Request,
-    user: AuthUser | None = Depends(_optional_user),
+    user: AuthUser = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     repo = RecipeRepository(session)
@@ -257,8 +257,6 @@ async def list_recipes(
     author_id = (request.query_params.get("authorId") or "").strip()
     moderation = False
     if status_param:
-        if user is None:
-            raise AppError(403, "Module non autorisé.", "FORBIDDEN")
         doc = await get_user_doc(user.uid, session)
         moderation = doc is not None and doc.get("status") == "active" and doc.get("role") in ("vendeur", "admin") and has_module_access(doc, ["moderation"])
         if not moderation:
@@ -286,16 +284,14 @@ async def list_recipes(
 @router.get("/recipes/{recipe_id}")
 async def get_recipe(
     recipe_id: str,
-    user: AuthUser | None = Depends(_optional_user),
+    user: AuthUser = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     found = await RecipeRepository(session).get_dict(recipe_id)
     if found is None:
         raise AppError(404, "Recette introuvable.", "NOT_FOUND")
-    moderation = False
-    if user is not None:
-        doc = await get_user_doc(user.uid, session)
-        moderation = bool(doc) and has_module_access(doc, ["moderation"])
+    doc = await get_user_doc(user.uid, session)
+    moderation = bool(doc) and has_module_access(doc, ["moderation"])
     if not _recipe_visible(found, user, moderation=moderation):
         raise AppError(404, "Recette introuvable.", "NOT_FOUND")
     return found
@@ -476,7 +472,7 @@ async def unlike_recipe(
 @router.get("/recipes/{recipe_id}/comments")
 async def list_recipe_comments(
     recipe_id: str,
-    user: AuthUser | None = Depends(_optional_user),
+    user: AuthUser = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ) -> dict[str, Any]:
     recipe = await RecipeRepository(session).get_dict(recipe_id)

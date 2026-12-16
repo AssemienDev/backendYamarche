@@ -21,6 +21,7 @@ from app.repositories.catalog import (
     SupplierRepository,
 )
 from app.repositories.commerce import DeliveryCodeRepository, OrderRepository, SettingsRepository
+from app.repositories.community import RecipeRepository
 from app.repositories.users import UserRepository
 
 
@@ -593,6 +594,32 @@ async def test_community_recipe_flow(api):
     assert res.status_code == 200, res.text
     res = await client.get(f"/api/recipes/{recipe['id']}/comments")
     assert len(res.json()["items"]) == 1
+
+
+async def test_recipes_require_login(api):
+    client, auth_as, factory = api
+    await _seed_user(factory, {"id": "client1", "role": "client", "status": "active", "whitelisted": True})
+    async with factory() as session:
+        await RecipeRepository(session).create_dict(
+            {"id": "r1", "titre": "Kédjénou", "status": "published", "authorName": "Aya"}
+        )
+        await session.commit()
+
+    # Sans jeton : aucune surcharge de current_user -> 401 AUTH sur toutes les lectures de recettes.
+    app.dependency_overrides.pop(current_user, None)
+    for path in ("/api/recipes", "/api/recipes/r1", "/api/recipes/r1/comments"):
+        res = await client.get(path)
+        assert res.status_code == 401, res.text
+        assert res.json()["code"] == "AUTH"
+
+    auth_as("client1")
+    res = await client.get("/api/recipes")
+    assert res.status_code == 200, res.text
+    assert [r["id"] for r in res.json()["items"]] == ["r1"]
+    res = await client.get("/api/recipes/r1")
+    assert res.status_code == 200 and res.json()["titre"] == "Kédjénou"
+    res = await client.get("/api/recipes/r1/comments")
+    assert res.status_code == 200 and res.json() == {"items": []}
 
 
 async def test_menu_plan_smoke(api):
