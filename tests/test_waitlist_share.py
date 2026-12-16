@@ -222,20 +222,16 @@ async def test_share_open_graph(api):
         })
         await session.commit()
 
+    # Aucune donnée de recette n'est exposée publiquement (même publiée) :
+    # aperçu générique + redirection vers l'app (connexion requise avant ouverture).
+    for params in ({"id": "rec1"}, {"id": "rec2"}, {"id": "inconnue"}, {}):
+        res = await client.get("/api/share", params=params)
+        assert res.status_code == 200, res.text
+        html = res.text
+        assert "Le marché en ligne" in html
+        assert "Kédjénou" not in html and "Aya" not in html
+        assert "Brouillon secret" not in html
+        assert "Mijoté épicé" not in html
     res = await client.get("/api/share", params={"id": "rec1"})
-    assert res.status_code == 200, res.text
-    html = res.text
-    assert "Kédjénou de poulet" in html
-    assert "Recette de Aya · 60 min · 4 pers." in html
-    assert "/r/rec1" in html
-    assert "?open=recipe:rec1" in html
-
-    # recette en attente ou inconnue : aperçus générique, jamais le contenu privé
-    for rid in ("rec2", "inconnue"):
-        res = await client.get("/api/share", params={"id": rid})
-        assert res.status_code == 200
-        assert "Le marché en ligne" in res.text
-        assert "Brouillon secret" not in res.text
-
-    res = await client.get("/api/share")
-    assert res.status_code == 200 and "Le marché en ligne" in res.text
+    assert "/r/rec1" in res.text
+    assert "?open=recipe:rec1" in res.text
