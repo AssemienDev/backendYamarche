@@ -1,0 +1,219 @@
+[
+  {
+    "id": "rec_atieke_poulet",
+    "titre": "Attiéké + Poulet braisé",
+    "categorie": "plat",
+    "description": "Un classique ivoirien : attiéké moelleux, poulet braisé, sauce kédjénou et alloco.",
+    "tempsPrep": 15,
+    "tempsCuisson": 40,
+    "portions": 4,
+    "image": "",
+    "cloudinaryId": "yamarche/recette-atieke-poulet",
+    "tags": [
+      "ivoirien",
+      "poulet",
+      "attieke"
+    ],
+    "ingredients": [
+      "1 kg de poulet coupé en morceaux",
+      "500 g d'attiéké",
+      "2 tomates",
+      "1 oignon",
+      "2 gousses d'ail",
+      "2 piments",
+      "1 cs de moutarde",
+      "1 cs de sauce soja",
+      "2 feuilles de laurier",
+      "Huile, sel, poivre"
+    ],
+    "etapes": [
+      "Mariner le poulet avec moutarde, sauce soja, ail, oignon, sel, poivre pendant 30 min.",
+      "Faire braiser le poulet dans une marmite avec un peu d'huile.",
+      "Ajouter tomates, piment, laurier et laisser mijoter 25-30 min.",
+      "Laver et cuire l'attiéké à la vapeur ou à l'eau selon méthode.",
+      "Dresser avec alloco si désiré."
+    ]
+  },
+  {
+    "id": "rec_foutou_banane",
+    "titre": "Foutou banane plantain",
+    "categorie": "plat",
+    "description": "Foutou fondant, idéal avec une sauce claire ou graine.",
+    "tempsPrep": 10,
+    "tempsCuisson": 20,
+    "portions": 4,
+    "image": "",
+    "cloudinaryId": "yamarche/recette-foutou-banane",
+    "tags": [
+      "ivoirien",
+      "banane plantain",
+      "foutou"
+    ],
+    "ingredients": [
+      "8 bananes plantains mûres",
+      "Eau",
+      "Sel"
+    ],
+    "etapes": [
+      "Éplucher et cuire les bananes dans de l'eau bouillante 15-20 min.",
+      "Égoutter en réservant un peu d'eau.",
+      "Piler au mortier en ajoutant eau progressivement jusqu'à consistance lisse.",
+      "Former des boules et servir chaud."
+    ]
+  },
+  {
+    "id": "rec_kedjenou_poulet",
+    "titre": "Kédjénou de poulet",
+    "categorie": "plat",
+    "description": "Poulet mijoté à la vapeur dans son jus, parfumé aux épices.",
+    "tempsPrep": 15,
+    "tempsCuisson": 40,
+    "portions": 4,
+    "image": "",
+    "cloudinaryId": "yamarche/recette-kedjenou-poulet",
+    "tags": [
+      "ivoirien",
+      "mijoté",
+      "poulet"
+    ],
+    "ingredients": [
+      "1 kg de poulet",
+      "4 tomates",
+      "2 aubergines",
+      "2 oignons",
+      "2 gousses d'ail",
+      "2 piments",
+      "Feuilles de thym et laurier",
+      "Huile, sel, poivre"
+    ],
+    "etapes": [
+      "Faire revenir oignon, ail, piment dans peu d'huile.",
+      "Ajouter poulet, tomates coupées, aubergines, aromates.",
+      "Fermer hermétiquement et mijoter à feu doux 35-40 min sans ajout d'eau.",
+      "Servir avec attiéké ou riz."
+    ]
+  },
+  {
+    "id": "rec_alloco",
+    "titre": "Alloco (bananes plantains frites)",
+    "categorie": "entrée",
+    "description": "Croquant dehors, fondant dedans. Un incontournable.",
+    "tempsPrep": 5,
+    "tempsCuisson": 10,
+    "portions": 4,
+    "image": "",
+    "cloudinaryId": "yamarche/recette-alloco",
+    "tags": [
+      "snack",
+      "plantain",
+      "alloco"
+    ],
+    "ingredients": [
+      "6 bananes plantains bien mûres",
+      "Huile de friture",
+      "Sel",
+      "Piment frais (facultatif)"
+    ],
+    "etapes": [
+      "Éplucher et couper en tranches diagonales.",
+      "Chauffer huile à 170-180°C.",
+      "Frire 3-4 min jusqu'à doré, égoutter.",
+      "Saupoudrer de sel, servir chaud avec sauce tomate-oignon."
+    ]
+  },
+  {
+    "id": "rec_sauce_graine",
+    "titre": "Sauce graine d'oléagineux",
+    "categorie": "plat",
+    "description": "Sauce épaisse et onctueuse, parfaite avec foutou ou riz.",
+    "tempsPrep": 15,
+    "tempsCuisson": 30,
+    "portions": 6,
+    "image": "",
+    "cloudinaryId": "yamarche/recette-sauce-graine",
+    "tags": [
+      "sauce",
+      "graine",
+      "traditionnel"
+    ],
+    "ingredients": [
+      "500 g de graines d'oléagineux décortiquées",
+      "200 g de viande de bœuf ou poisson fumé",
+      "2 tomates",
+      "1 oignon",
+      "2 gousses d'ail",
+      "2 piments",
+      "Eau, sel, cube, huile"
+    ],
+    "etapes": [
+      "Griller légèrement les graines, piler finement.",
+      "Délayer pâte avec eau chaude.",
+      "Cuire viande dans marmite avec aromates.",
+      "Ajouter pâte de graine, laisser mijoter 20-25 min en remuant.",
+      "Rectifier assaisonnement, servir chaud."
+    ]
+  },
+  {
+    "id": "rec_bissap",
+    "titre": "Jus de bissap",
+    "categorie": "boisson",
+    "description": "Boisson rafraîchissante et acidulée très prisée en Afrique de l'Ouest.",
+    "tempsPrep": 10,
+    "tempsCuisson": 15,
+    "portions": 8,
+    "image": "",
+    "cloudinaryId": "yamarche/recette-bissap",
+    "tags": [
+      "boisson",
+      "rafraîchissant",
+      "bissap"
+    ],
+    "ingredients": [
+      "200 g de calices de bissap séchés",
+      "2 L d'eau",
+      "100 g de sucre (ajuster selon goût)",
+      "Quelques feuilles de menthe",
+      "Glaçons",
+      "Jus de gingembre (facultatif)"
+    ],
+    "etapes": [
+      "Laver bissap, porter à ébullition 10-15 min.",
+      "Retirer du feu, infuser 2-3h à couvert.",
+      "Filtrer, ajouter sucre et menthe.",
+      "Laisser refroidir, servir avec glaçons."
+    ]
+  },
+  {
+    "id": "rec_gateau_coco",
+    "titre": "Gâteau à la noix de coco",
+    "categorie": "dessert",
+    "description": "Moelleux, fondant et parfumé à la noix de coco râpée.",
+    "tempsPrep": 10,
+    "tempsCuisson": 30,
+    "portions": 8,
+    "image": "",
+    "cloudinaryId": "yamarche/recette-gateau-coco",
+    "tags": [
+      "dessert",
+      "coco",
+      "moelleux"
+    ],
+    "ingredients": [
+      "200 g de noix de coco râpée",
+      "150 g de sucre",
+      "100 g de farine",
+      "4 œufs",
+      "100 ml de lait concentré sucré",
+      "50 g de beurre fondu",
+      "1 sachet de levure chimique",
+      "Vanille"
+    ],
+    "etapes": [
+      "Préchauffer four à 180°C.",
+      "Battre œufs + sucre jusqu'à blanchissement.",
+      "Incorporer lait, beurre, vanille, noix de coco.",
+      "Ajouter farine + levure, mélanger sans trop travailler.",
+      "Cuire 25-30 min jusqu'à doré."
+    ]
+  }
+]
