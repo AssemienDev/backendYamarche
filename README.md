@@ -63,6 +63,16 @@ uv run python scripts/firestore_to_postgres.py --apply --project core
 Le projet `core` est importé et vérifié (28 users, 25 orders, 4 products…). `live` et
 `community` exigent des comptes de service Firestore autorisés (403 IAM sinon).
 
+Les recettes officielles (621 recettes du catalogue + 7 recettes d'exemple) n'étaient
+pas dans `core` : elles vivaient dans l'ancien Firestore `community` (inaccessible) et
+dans les fichiers `app/data/recettes-catalogue.json` / `recipes-sample.json`. Les
+importer/réimporter dans `recipes` (idempotent, dry-run par défaut) :
+
+```powershell
+uv run python scripts/seed_official_recipes.py
+uv run python scripts/seed_official_recipes.py --apply
+```
+
 Phase 2 : `/api/users/*`, `/api/catalog/*`, `/api/order*`, `/api/orders/*`, `/api/returns`,
 `/api/delivery`, `/api/jeko`, `/api/notifications` et `/api/push` lisent/écrivent via les
 repositories Postgres (`Depends(get_session)`). `security.get_user_doc`, les claims
